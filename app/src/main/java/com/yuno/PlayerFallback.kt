@@ -9,8 +9,9 @@ import org.json.JSONObject
 
 /**
  * "Sign in to confirm you're not a bot": on some networks (mobile carriers share addresses)
- * YouTube refuses the extractor's anonymous ANDROID player request, and the extractor gives
- * up. The check is per client as well as per address, and that ANDROID answer only ever
+ * YouTube refuses the extractor's anonymous player request, and the extractor gives up. (With
+ * extractor 0.26.5 that request was ANDROID; 0.27.x no longer sends it, so only the VISIONOS
+ * note below is reached.) The check is per client as well as per address, and that ANDROID answer only ever
  * supplies the video's details: its formats are SABR-only (no URLs), so every stream Yuno
  * plays comes from the extractor's second request, as VISIONOS.
  *
@@ -28,10 +29,11 @@ import org.json.JSONObject
  * [BotCheck] waits it out instead; the check comes and goes within minutes.
  */
 object PlayerFallback {
+    // Mirrors NewPipeExtractor 0.27.1's ClientsConstants (update them together).
     private const val CLIENT_NAME = "VISIONOS"
     private const val CLIENT_ID = "101"
-    private const val CLIENT_VERSION = "1.02"
-    private const val USER_AGENT = "com.google.ios.youtube/1.02 (RealityDevice14,1; U; CPU visionOS 25_6_0 like Mac OS X)"
+    private const val CLIENT_VERSION = "1.04"
+    private const val USER_AGENT = "com.google.ios.youtube/1.04 (RealityDevice17,1; U; CPU visionOS 26_6_0 like Mac OS X)"
 
     /** The extractor's ANDROID player request (it goes through the shorts "reel" endpoint). */
     private fun isReel(url: String) = "/youtubei/v1/reel/reel_item_watch" in url
@@ -105,9 +107,9 @@ object PlayerFallback {
             .put("clientScreen", "WATCH")
             .put("platform", "MOBILE")
             .put("deviceMake", "Apple")
-            .put("deviceModel", "RealityDevice14,1")
+            .put("deviceModel", "RealityDevice17,1")
             .put("osName", "visionOS")
-            .put("osVersion", "25.6.0.23O471")
+            .put("osVersion", "26.6.0.23O770")
             .put("hl", original?.optString("hl")?.ifEmpty { null } ?: "en")
             .put("gl", original?.optString("gl")?.ifEmpty { null } ?: "US")
             .apply { if (visitorData.isNotEmpty()) put("visitorData", visitorData) }

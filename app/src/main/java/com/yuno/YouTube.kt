@@ -237,7 +237,7 @@ object YouTube {
                 uploaded = uploadedText(info.textualUploadDate, info.uploadDate),
             ),
             description = info.description?.let { d ->
-                if (d.type == Description.HTML) HtmlCompat.fromHtml(d.content, HtmlCompat.FROM_HTML_MODE_COMPACT).toString().trim()
+                if (d.type == Description.Type.HTML) HtmlCompat.fromHtml(d.content, HtmlCompat.FROM_HTML_MODE_COMPACT).toString().trim()
                 else d.content.trim()
             }.orEmpty(),
             likes = info.likeCount,
