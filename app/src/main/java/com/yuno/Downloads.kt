@@ -12,7 +12,6 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.OptIn
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -296,7 +295,7 @@ object VideoDownloads {
  * sample is copied in timestamp order. Works for H.264, HEVC, VP9 and AV1 video with AAC sound
  * (Media3's Mp4Muxer), so a 4K picture keeps its 4K size.
  */
-@OptIn(UnstableApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 internal object Mp4Join {
     private const val END_OF_STREAM = -1L
     private val SUPPORTED_VIDEO = setOf(MimeTypes.VIDEO_H264, MimeTypes.VIDEO_H265, MimeTypes.VIDEO_VP9, MimeTypes.VIDEO_AV1)
