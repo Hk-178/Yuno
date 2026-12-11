@@ -249,7 +249,7 @@ object Account {
     }
 
     /** youtube.com embeds the current web client version; requests with a stale one get odd results. */
-    private fun refreshClientConfig() {
+    internal fun refreshClientConfig() {
         runCatching {
             val request = Request.Builder().url("https://www.youtube.com/?hl=en")
                 .header("User-Agent", Net.USER_AGENT)
@@ -1151,7 +1151,21 @@ object InnerTube {
      * Returns the session for [pingWatchtime], or null if YouTube gave no tracking URLs.
      */
     fun startWatch(videoId: String): WatchSession? {
-        val tracking = post("player", JSONObject().put("videoId", videoId)).optJSONObject("playbackTracking") ?: return null
+        var answer = post("player", JSONObject().put("videoId", videoId))
+        var tracking = answer.optJSONObject("playbackTracking")
+        if (tracking?.optJSONObject("videostatsWatchtimeUrl") == null) {
+            // A stale web client version gets a player answer without tracking URLs, and then
+            // nothing reaches History (GitHub: one phone syncs, another does not).
+            val said = answer.optJSONObject("playabilityStatus")?.optString("status")
+            Log.w("Yuno", "history: no tracking URLs for $videoId (player said $said); refreshing the web client version")
+            Account.refreshClientConfig()
+            answer = post("player", JSONObject().put("videoId", videoId))
+            tracking = answer.optJSONObject("playbackTracking")
+            if (tracking == null) {
+                Log.w("Yuno", "history: still no tracking URLs for $videoId (player said ${answer.optJSONObject("playabilityStatus")?.optString("status")})")
+                return null
+            }
+        }
         val cpn = (1..16).map { CPN_ALPHABET[Random.nextInt(CPN_ALPHABET.length)] }.joinToString("")
         tracking.optJSONObject("videostatsPlaybackUrl")?.optString("baseUrl")?.ifBlank { null }?.let { base ->
             ping(base, "ver=2&cpn=$cpn")

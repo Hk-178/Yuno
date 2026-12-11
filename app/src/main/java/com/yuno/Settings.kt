@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
@@ -38,10 +39,12 @@ import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.ZoomOutMap
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -55,8 +58,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.yuno.icons.SfIcons
@@ -498,8 +504,10 @@ private fun NotificationsBody(player: PlayerState, search: SettingsSearch) {
 private fun AboutBody(player: PlayerState, search: SettingsSearch) {
     val context = LocalContext.current
     var whatsNew by remember { mutableStateOf(false) }
+    var historyReport by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val shareTitle = stringResource(R.string.settings_crash_share)
+    val historyTitle = stringResource(R.string.settings_history_check_title)
     SearchableSettingsGroup(search, header = stringResource(R.string.settings_about)) {
         val versionTitle = stringResource(R.string.settings_version, BuildConfig.VERSION_NAME)
         row(versionTitle, updateStatus(), "update") {
@@ -521,6 +529,15 @@ private fun AboutBody(player: PlayerState, search: SettingsSearch) {
                 }
             })
         }
+        val historyLine = stringResource(R.string.settings_history_check_line)
+        row(historyTitle, historyLine, "history", "sync") {
+            SettingsRow(icon = SfIcons.History, title = historyTitle, subtitle = historyLine, onClick = {
+                scope.launch {
+                    historyReport = runCatching { HistoryCheck.run() }
+                        .getOrElse { str(R.string.settings_history_check_failed, it.message ?: it.javaClass.simpleName) }
+                }
+            })
+        }
         val sourceTitle = stringResource(R.string.settings_source)
         val sourceLine = stringResource(R.string.settings_source_line)
         row(sourceTitle, sourceLine, "github") {
@@ -530,6 +547,28 @@ private fun AboutBody(player: PlayerState, search: SettingsSearch) {
         }
     }
     if (whatsNew) AppUpdate.available?.let { WhatsNewSheet(it, onDismiss = { whatsNew = false }) }
+    historyReport?.let { text ->
+        val clipboard = LocalClipboardManager.current
+        AlertDialog(
+            onDismissRequest = { historyReport = null },
+            title = { Text(historyTitle) },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    Text(text, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { clipboard.setText(AnnotatedString(text)) }) {
+                    Text(stringResource(R.string.settings_history_check_copy))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { historyReport = null }) {
+                    Text(stringResource(R.string.settings_history_check_close))
+                }
+            },
+        )
+    }
 }
 
 @Composable

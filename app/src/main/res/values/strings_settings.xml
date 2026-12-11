@@ -58,6 +58,13 @@
     <string name="settings_crash_none">No crash saved. Shares how Android last closed Yuno, for a GitHub issue</string>
     <string name="settings_crash_tile">Crash report saved</string>
     <string name="settings_crash_share">Share crash report</string>
+    <!-- Settings › About: why this phone's watch history does not reach YouTube. -->
+    <string name="settings_history_check_title">History check</string>
+    <string name="settings_history_check_line">Asks YouTube what this phone gets back, and shows the answer</string>
+    <string name="settings_history_check_copy">Copy</string>
+    <string name="settings_history_check_close">Close</string>
+    <!-- %1$s = the error text. -->
+    <string name="settings_history_check_failed">The check could not finish: %1$s</string>
     <string name="settings_no_app">No app on this phone can open that</string>
 <string name="settings_zoom_fill_title">Zoom to fill in fullscreen</string>
     <string name="settings_zoom_fill_on">Every video fills the screen; the edges past it are cropped. Pinch in to see a video whole.</string>
