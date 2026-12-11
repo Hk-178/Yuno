@@ -397,7 +397,13 @@ object InnerTube {
         val body = if (next != null) JSONObject().put("continuation", next) else JSONObject().put("browseId", "FEwhat_to_watch")
         val root = post("browse", body)
         val page = parseFeed(root)
-        if (next == null) page.copy(chips = parseHomeChips(root)) else page
+        if (next == null) {
+            val chips = parseHomeChips(root)
+            // Some accounts get an empty feed with no error (watch history off, or YouTube sent
+            // no recommendations). Show recommendations instead of a blank Home.
+            if (page.videos.isEmpty() && page.next == null) return@withContext guestHome().copy(chips = chips)
+            page.copy(chips = chips)
+        } else page
     }
 
     /**

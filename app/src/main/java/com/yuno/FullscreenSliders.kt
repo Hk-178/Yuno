@@ -60,7 +60,8 @@ import com.yuno.icons.SfIcons
  * is more, [SwipeRangeShare] of the screen's height is the whole range. A level pill on that side shows where it
  * is. The middle keeps swipe down to leave fullscreen ([onSwipeDown]). Nothing is taken before
  * touch slop, so taps and double-tap seek are untouched. The brightness is the window's own
- * (the system setting is never changed) and goes back to the system's when fullscreen closes.
+ * (the system setting is never changed) and goes back to the system's when fullscreen closes,
+ * or as soon as a drag reaches the bottom: then adaptive brightness runs the screen again.
  * Brightness levels are on Android's own slider curve ([toSlider] / [fromSlider]), not the raw
  * linear value: on that, the top half of a drag barely changed anything, everything happened
  * in the bottom third, and the pill disagreed with the system slider (40% vs its 82%).
@@ -110,7 +111,9 @@ class FullscreenSliders(context: Context, playerWindow: android.view.Window? = n
         level = (level + fraction).coerceIn(0f, 1f)
         touchedAt = System.nanoTime()
         when (kind) {
-            Kind.Brightness -> setBrightness(level)
+            // All the way down = "let the phone decide": the window stops keeping a level, so
+            // adaptive brightness takes the screen back (it keeps using the system's setting).
+            Kind.Brightness -> if (level <= 0f) releaseBrightness() else setBrightness(level)
             // Whole steps only; the level itself stays fractional so slow drags still get there.
             Kind.Volume -> {
                 val step = (level * maxVolume).roundToInt()
@@ -155,7 +158,7 @@ class FullscreenSliders(context: Context, playerWindow: android.view.Window? = n
         host.attributes = host.attributes.apply { screenBrightness = linear }
     }
 
-    /** Back to following the system's brightness. */
+    /** Back to following the system's brightness (the bottom of a drag, or leaving fullscreen). */
     fun releaseBrightness() {
         sessionSlider = null
         val host = window ?: return
