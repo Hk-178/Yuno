@@ -1,0 +1,135 @@
+{
+ "playabilityStatus": {
+  "status": "OK"
+ },
+ "streamingData": {
+  "adaptiveFormats": [
+   {
+    "itag": 401,
+    "mimeType": "video/mp4; codecs=\"av01.0.12M.08\"",
+    "url": "https://rr1---sn-x.googlevideo.com/videoplayback?itag=401",
+    "height": 2160,
+    "bitrate": 17400774,
+    "contentLength": "240334643"
+   },
+   {
+    "itag": 400,
+    "mimeType": "video/mp4; codecs=\"av01.0.12M.08\"",
+    "url": "https://rr1---sn-x.googlevideo.com/videoplayback?itag=400",
+    "height": 1440,
+    "bitrate": 7755221,
+    "contentLength": "122168277"
+   },
+   {
+    "itag": 137,
+    "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+    "url": "https://rr1---sn-x.googlevideo.com/videoplayback?itag=137",
+    "height": 1080,
+    "bitrate": 4334157,
+    "contentLength": "80911999"
+   },
+   {
+    "itag": 399,
+    "mimeType": "video/mp4; codecs=\"av01.0.08M.08\"",
+    "url": "https://rr1---sn-x.googlevideo.com/videoplayback?itag=399",
+    "height": 1080,
+    "bitrate": 1594543,
+    "contentLength": "30415996"
+   },
+   {
+    "itag": 136,
+    "mimeType": "video/mp4; codecs=\"avc1.4D401F\"",
+    "url": "https://rr1---sn-x.googlevideo.com/videoplayback?itag=136",
+    "height": 720,
+    "bitrate": 1058310,
+    "contentLength": "26455880"
+   },
+   {
+    "itag": 398,
+    "mimeType": "video/mp4; codecs=\"av01.0.05M.08\"",
+    "url": "https://rr1---sn-x.googlevideo.com/videoplayback?itag=398",
+    "height": 720,
+    "bitrate": 1012348,
+    "contentLength": "17593076"
+   },
+   {
+    "itag": 135,
+    "mimeType": "video/mp4; codecs=\"avc1.4D401E\"",
+    "url": "https://rr1---sn-x.googlevideo.com/videoplayback?itag=135",
+    "height": 480,
+    "bitrate": 690764,
+    "contentLength": "14103519"
+   },
+   {
+    "itag": 397,
+    "mimeType": "video/mp4; codecs=\"av01.0.04M.08\"",
+    "url": "https://rr1---sn-x.googlevideo.com/videoplayback?itag=397",
+    "height": 480,
+    "bitrate": 525728,
+    "contentLength": "9874826"
+   },
+   {
+    "itag": 134,
+    "mimeType": "video/mp4; codecs=\"avc1.4D401E\"",
+    "url": "https://rr1---sn-x.googlevideo.com/videoplayback?itag=134",
+    "height": 360,
+    "bitrate": 450863,
+    "contentLength": "8390921"
+   },
+   {
+    "itag": 396,
+    "mimeType": "video/mp4; codecs=\"av01.0.01M.08\"",
+    "url": "https://rr1---sn-x.googlevideo.com/videoplayback?itag=396",
+    "height": 360,
+    "bitrate": 304466,
+    "contentLength": "5685561"
+   },
+   {
+    "itag": 133,
+    "mimeType": "video/mp4; codecs=\"avc1.4D4015\"",
+    "url": "https://rr1---sn-x.googlevideo.com/videoplayback?itag=133",
+    "height": 240,
+    "bitrate": 236224,
+    "contentLength": "4310122"
+   },
+   {
+    "itag": 395,
+    "mimeType": "video/mp4; codecs=\"av01.0.00M.08\"",
+    "url": "https://rr1---sn-x.googlevideo.com/videoplayback?itag=395",
+    "height": 240,
+    "bitrate": 159709,
+    "contentLength": "3095447"
+   },
+   {
+    "itag": 160,
+    "mimeType": "video/mp4; codecs=\"avc1.4D400C\"",
+    "url": "https://rr1---sn-x.googlevideo.com/videoplayback?itag=160",
+    "height": 144,
+    "bitrate": 109973,
+    "contentLength": "2058142"
+   },
+   {
+    "itag": 394,
+    "mimeType": "video/mp4; codecs=\"av01.0.00M.08\"",
+    "url": "https://rr1---sn-x.googlevideo.com/videoplayback?itag=394",
+    "height": 144,
+    "bitrate": 83289,
+    "contentLength": "1505504"
+   },
+   {
+    "itag": 139,
+    "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"",
+    "url": "https://rr1---sn-x.googlevideo.com/videoplayback?itag=139",
+    "bitrate": 50152,
+    "contentLength": "1300631"
+   },
+   {
+    "itag": 140,
+    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+    "url": "https://rr1---sn-x.googlevideo.com/videoplayback?itag=140",
+    "bitrate": 130677,
+    "contentLength": "3449447"
+   }
+  ]
+ }
+}

@@ -381,10 +381,16 @@ object StreamCache {
      * Stream URLs are signed for the network they were fetched on and expire; a stale one
      * gets HTTP 403. Dropping it forces a fresh extraction on the next load.
      */
-    fun invalidate(id: String) { entries.remove(id) }
+    fun invalidate(id: String) {
+        entries.remove(id)
+        FallbackStreams.clear(id)
+    }
 
     /** The phone switched networks: every cached URL is now bound to the old address. */
-    fun invalidateAll() = entries.clear()
+    fun invalidateAll() {
+        entries.clear()
+        FallbackStreams.clearAll()
+    }
 
     fun get(id: String): StreamInfo? = entries[id]?.takeIf { it.fresh }?.info
 
@@ -410,12 +416,15 @@ object StreamCache {
             StreamInfo.getInfo(ServiceList.YouTube, YouTube.watchUrl(id)).also {
                 val picked = StreamSelection.pick(it)
                 // Details came, but the stream request was refused: a bot check, not a dead
-                // video (or one with only ANDROID's 360p combined stream), so nothing is
-                // cached and the load can be retried. A live manifest is a real stream.
-                if (!picked.usesSeparate && it.liveSource() == null && BotCheck.refusedSince(id, startedAt)) throw StreamsRefused(id, it)
+                // video (or one with only ANDROID's 360p combined stream). The refusal is per
+                // client, so another client is asked for links before the bot check is
+                // reported; only when every client refused is nothing cached and the load
+                // retried later. A live manifest is a real stream.
+                val refused = !picked.usesSeparate && it.liveSource() == null && BotCheck.refusedSince(id, startedAt)
+                if (refused && !FallbackStreams.load(id)) throw StreamsRefused(id, it)
                 entries[id] = Entry(it, System.currentTimeMillis())
                 trim()
-                Net.noteMediaHost((picked.video ?: picked.muxed)?.content)
+                Net.noteMediaHost(FallbackStreams.get(id)?.videoUrl ?: (picked.video ?: picked.muxed)?.content)
             }
         }
         val running = inflight.putIfAbsent(id, mine)

@@ -555,6 +555,12 @@ internal class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory
     override fun getSupportedTypes(): IntArray = fallback.supportedTypes
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+        // Set only when the extractor's own request was refused and another client answered
+        // ([FallbackStreams]); it then has links where [StreamCache] has none.
+        FallbackStreams.get(mediaItem.mediaId)?.let { alt ->
+            Log.i("Yuno", "media source ${mediaItem.mediaId}: fallback ${alt.height}p (${alt.videoMime})" + if (alt.audioUrl != null) " + audio" else "")
+            return fallbackSource(alt, mediaItem)
+        }
         val info = StreamCache.get(mediaItem.mediaId) ?: return fallback.createMediaSource(mediaItem)
         when (val live = info.liveSource()) {
             is LiveSource.Dash -> return liveDash(live.url, mediaItem)
@@ -590,6 +596,19 @@ internal class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory
             // player reports an error instead of hanging.
             else -> fallback.createMediaSource(mediaItem)
         }
+    }
+
+    /**
+     * A refused extraction's last resort: whole-file links from a client that still answered.
+     * Video and audio play apart, as the extractor's own streams do.
+     */
+    private fun fallbackSource(alt: FallbackStreams.Alt, mediaItem: MediaItem): MediaSource {
+        val video = ProgressiveMediaSource.Factory(dataSourceFactory)
+            .createMediaSource(mediaItem.buildUpon().setUri(alt.videoUrl).setMimeType(alt.videoMime).build())
+        val audioUrl = alt.audioUrl ?: return video
+        val audio = ProgressiveMediaSource.Factory(dataSourceFactory)
+            .createMediaSource(mediaItem.buildUpon().setUri(audioUrl).setMimeType(alt.audioMime).build())
+        return MergingMediaSource(/* adjustPeriodTimeOffsets = */ true, /* clipDurations = */ true, video, audio)
     }
 
     /**
