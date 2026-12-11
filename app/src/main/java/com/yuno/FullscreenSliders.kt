@@ -73,6 +73,13 @@ class FullscreenSliders(context: Context, playerWindow: android.view.Window? = n
     private val window = playerWindow ?: activity?.window
     private val audio = context.getSystemService(AudioManager::class.java)
     private val maxVolume = audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 1
+    /**
+     * The level this player session set, kept so a new drag carries on from it. Reading the
+     * window back instead let Android's adaptive brightness move the level between drags, and
+     * an upward swipe then started from whatever it had picked (the reported "starts from the
+     * minimum" jump).
+     */
+    private var sessionSlider: Float? = null
 
     /** What's being dragged right now (null: nothing), and its level, 0..1. */
     var active by mutableStateOf<Kind?>(null)
@@ -114,6 +121,9 @@ class FullscreenSliders(context: Context, playerWindow: android.view.Window? = n
 
     fun end() {
         if (active == Kind.Volume) level = (audio?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0).toFloat() / maxVolume
+        // Brightness stays the session's own until fullscreen closes: the window keeps the
+        // value the person chose instead of going back to the system's while they watch.
+        if (active == Kind.Brightness) sessionSlider?.let { applyBrightness(it) }
         active = null
         touchedAt = System.nanoTime()
     }
@@ -125,6 +135,7 @@ class FullscreenSliders(context: Context, playerWindow: android.view.Window? = n
      * system's (which follows adaptive brightness too: Android writes what it picked into it).
      */
     private fun currentBrightness(): Float {
+        sessionSlider?.let { return it }
         val own = window?.attributes?.screenBrightness ?: -1f
         if (own >= 0f) return toSlider(own)
         val system = runCatching { Settings.System.getInt(activity?.contentResolver, Settings.System.SCREEN_BRIGHTNESS) }.getOrDefault(128)
@@ -133,13 +144,20 @@ class FullscreenSliders(context: Context, playerWindow: android.view.Window? = n
     }
 
     private fun setBrightness(slider: Float) {
+        sessionSlider = slider.coerceIn(0f, 1f)
+        applyBrightness(slider)
+    }
+
+    private fun applyBrightness(slider: Float) {
         val host = window ?: return
-        // Never fully 0: some screens go black at 0 and the slider would look broken.
-        host.attributes = host.attributes.apply { screenBrightness = fromSlider(slider).coerceAtLeast(0.002f) }
+        val linear = fromSlider(slider.coerceIn(0f, 1f)).coerceAtLeast(MinLinearBrightness)
+        if (host.attributes.screenBrightness == linear) return
+        host.attributes = host.attributes.apply { screenBrightness = linear }
     }
 
     /** Back to following the system's brightness. */
     fun releaseBrightness() {
+        sessionSlider = null
         val host = window ?: return
         host.attributes = host.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
     }
@@ -180,6 +198,12 @@ internal fun fromSlider(slider: Float): Float {
  * height: top to bottom took two full swipes (Derek, 2026-10-29).
  */
 private const val SwipeRangeShare = 0.4f
+/**
+ * The dimmest the window is set to. Exactly 0 is "brightness off" to the window manager, and
+ * some phones (ColorOS) hand the screen back to adaptive brightness at the very bottom of the
+ * drag; a little above it keeps the person's choice in charge.
+ */
+private const val MinLinearBrightness = 0.01f
 /** Share of the video's width, from each side, whose vertical drags set brightness / volume. */
 private const val SideShare = 0.35f
 /** Starts this close to the top or bottom edge are left to the system's own swipes. */

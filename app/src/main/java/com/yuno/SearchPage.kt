@@ -471,27 +471,76 @@ private fun SearchResults(
     val openedAt = remember { generation }
     LaunchedEffect(generation) { if (generation != openedAt) list.scrollToItem(0) }
     LoadMore(list, hits.isNotEmpty() && hasMore, onMore)
+    // A wide window shows the results as a grid instead of one full-width card per
+    // row, which on a tablet made every thumbnail huge (a phone layout stretched).
+    val columns = gridColumns()
+    val blocks = remember(hits, columns) { searchBlocks(hits, columns) }
     LazyColumn(state = list, contentPadding = contentPadding) {
         if (loading) items(4) { FeedSkeletons(1) }
-        items(hits.size, key = { hits[it].identityKey() }) { index ->
-            when (val hit = hits[index]) {
-                is SearchHit.Video -> if (hit.short) {
-                    // A short that arrived inside an ordinary search opens with the shorts player.
-                    VideoCard(hit.item, onClick = { onOpenShorts(ShortsList(listOf(hit.item), 0)) })
-                } else VideoCard(hit.item, onClick = { onOpen(hit.item) })
-                is SearchHit.Channel -> SearchChannelRow(hit, onOpen, onOpenChannel)
-                is SearchHit.Playlist -> SearchPlaylistCard(hit.ref) { onOpenPlaylist(hit.ref) }
-                is SearchHit.Shelf -> SearchShelfBlock(
-                    hit,
-                    showRuleAbove = hits.getOrNull(index - 1) !is SearchHit.Shelf,
-                    spaceUnder = hits.getOrNull(index + 1) !is SearchHit.Shelf,
-                    onOpen = onOpen,
-                    onOpenShorts = onOpenShorts,
-                )
+        items(blocks, key = { it.key }) { block ->
+            when (block) {
+                is SearchBlock.Videos -> Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp)) {
+                    block.videos.forEach { video ->
+                        VideoCard(video, onClick = { onOpen(video) }, modifier = Modifier.weight(1f))
+                    }
+                    repeat(columns - block.videos.size) { Spacer(Modifier.weight(1f)) }
+                }
+                is SearchBlock.One -> {
+                    val index = block.index
+                    when (val hit = block.hit) {
+                        is SearchHit.Video -> if (hit.short) {
+                            // A short that arrived inside an ordinary search opens with the shorts player.
+                            VideoCard(hit.item, onClick = { onOpenShorts(ShortsList(listOf(hit.item), 0)) })
+                        } else VideoCard(hit.item, onClick = { onOpen(hit.item) })
+                        is SearchHit.Channel -> SearchChannelRow(hit, onOpen, onOpenChannel)
+                        is SearchHit.Playlist -> SearchPlaylistCard(hit.ref) { onOpenPlaylist(hit.ref) }
+                        is SearchHit.Shelf -> SearchShelfBlock(
+                            hit,
+                            showRuleAbove = hits.getOrNull(index - 1) !is SearchHit.Shelf,
+                            spaceUnder = hits.getOrNull(index + 1) !is SearchHit.Shelf,
+                            onOpen = onOpen,
+                            onOpenShorts = onOpenShorts,
+                        )
+                    }
+                }
             }
         }
         if (hasMore && hits.isNotEmpty()) item { FeedSkeletons(1) }
     }
+}
+
+/** A search result row as it is laid out: consecutive videos share a grid row on a wide window. */
+private sealed interface SearchBlock {
+    val key: String
+
+    class Videos(val videos: List<VideoItem>) : SearchBlock {
+        override val key: String get() = "srow-" + videos.first().id
+    }
+
+    class One(val hit: SearchHit, val index: Int) : SearchBlock {
+        override val key: String get() = "shit-" + hit.identityKey()
+    }
+}
+
+/**
+ * Groups the hits for the results list. One column is exactly the old list; more columns
+ * put the videos side by side, while channels, playlists and shelves keep the full width.
+ * A short is left on its own: it is a tall poster, not a 16:9 card.
+ */
+private fun searchBlocks(hits: List<SearchHit>, columns: Int): List<SearchBlock> {
+    if (columns <= 1) return hits.mapIndexed { i, hit -> SearchBlock.One(hit, i) }
+    val out = ArrayList<SearchBlock>()
+    val run = ArrayList<VideoItem>()
+    fun flush() {
+        if (run.isEmpty()) return
+        run.chunked(columns).forEach { out += SearchBlock.Videos(it) }
+        run.clear()
+    }
+    for ((i, hit) in hits.withIndex()) {
+        if (hit is SearchHit.Video && !hit.short) run += hit.item else { flush(); out += SearchBlock.One(hit, i) }
+    }
+    flush()
+    return out
 }
 
 @Composable

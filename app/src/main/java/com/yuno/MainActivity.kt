@@ -764,7 +764,9 @@ fun YunoApp() {
         // so it covers these the way it covers the tab bar; removing them for
         // showNowPlaying made them vanish at the start of the expand and return
         // only after the collapse.
-        TopChromeLayer(topChrome, Modifier.align(Alignment.TopCenter).fillMaxWidth())
+        // The same start inset the pages get: on a wide window the top bar (back, search,
+        // account) starts after the rail instead of underneath it.
+        TopChromeLayer(topChrome, Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(start = pagesStart))
 
         // Ledgii's bottom vignette
         val pageColor = if (shownRoute() is AppRoute.Channel || shownRoute() is AppRoute.Playlist) {
@@ -870,7 +872,9 @@ fun YunoApp() {
                     )
                     Spacer(Modifier.height(MiniGap))
                 }
-                NavPill(
+                // The rail is the navigation on a wide window: the pill would be a second,
+                // duplicate one along the bottom edge.
+                if (!wide) NavPill(
                     selected = tab,
                     onSelect = onSelectTab,
                     shorts = { 0f },
