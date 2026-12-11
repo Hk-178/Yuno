@@ -286,8 +286,9 @@ fun PlayerScreen(
                             }
                         }
                         if (descriptionOpen && details != null) {
-                            Text(
+                            TimestampText(
                                 details.description,
+                                onSeek = { state.seekTo(it) },
                                 modifier = Modifier.padding(top = 10.dp),
                                 color = c.onSurfaceVariant,
                                 fontSize = 14.sp,

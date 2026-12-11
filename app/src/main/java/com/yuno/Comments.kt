@@ -109,6 +109,8 @@ import kotlinx.coroutines.launch
 class CommentsState(private val scope: CoroutineScope) {
     /** The watch page the first comments come from also carries the video's chapters. */
     var onChapters: ((videoId: String, chapters: List<Chapter>) -> Unit)? = null
+    /** A timestamp in a comment was tapped: the player seeks there. */
+    var onSeek: ((ms: Long) -> Unit)? = null
 
     private var videoId: String? = null
     var comments by mutableStateOf<List<Comment>>(emptyList())
@@ -611,7 +613,9 @@ private fun CommentRow(comment: Comment, state: CommentsState, isReply: Boolean 
                 displayAge(comment.ago)?.let { Text(it, color = c.onSurfaceVariant, fontSize = 12.sp, maxLines = 1) }
             }
             Spacer(Modifier.height(3.dp))
-            Text(comment.text, fontSize = 14.sp, lineHeight = 20.sp)
+            val seek = state.onSeek
+            if (seek == null) Text(comment.text, fontSize = 14.sp, lineHeight = 20.sp)
+            else TimestampText(comment.text, onSeek = seek, fontSize = 14.sp, lineHeight = 20.sp)
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // Like (signed in): pops like the video's like, and the count follows.
