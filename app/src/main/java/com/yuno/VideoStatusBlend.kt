@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.os.Build
+import android.os.SystemClock
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -37,6 +38,12 @@ internal const val VIDEO_TOP_DEBUG_RAW_STRIP = false
 
 private const val BOX_BLUR_RADIUS = 3
 private const val BOX_BLUR_PASSES = 2
+/**
+ * The strip is sampled at most this often, not on every video frame: each sample reads the
+ * texture back, makes a bitmap and blurs it. At 60 fps that was a large allocation stream
+ * for a backdrop nobody can see changing that fast (GitHub #32, OOM at 512 MB).
+ */
+private const val MIN_SAMPLE_MS = 100L
 private val ComposeBlurRadius = 12.dp
 
 /**
@@ -51,6 +58,7 @@ object VideoTopSampler {
     var statusBarPx by mutableIntStateOf(0)
     private var running = false
     private var scratch: Bitmap? = null
+    private var lastSampleAt = 0L
     private var posterEpoch = 0
     /** Real frames stay hidden until this video's own first frame, so the last video's strip can't linger. */
     private var acceptLive = true
@@ -90,6 +98,9 @@ object VideoTopSampler {
     /** Called on every main-player frame ([android.view.TextureView.onSurfaceTextureUpdated]). */
     fun onVideoFrame() {
         if (!running || !acceptLive || statusBarPx <= 0) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastSampleAt < MIN_SAMPLE_MS) return
+        lastSampleAt = now
         tick()
     }
 

@@ -121,12 +121,29 @@ data class Storyboard(
         val perSheet = columns * rows
         val url = urls.getOrNull(n / perSheet) ?: return null
         val k = n % perSheet
-        return StoryboardFrame(url, (k % columns) * frameWidth, (k / columns) * frameHeight, frameWidth, frameHeight)
+        return StoryboardFrame(
+            url = url,
+            x = (k % columns) * frameWidth,
+            y = (k / columns) * frameHeight,
+            width = frameWidth,
+            height = frameHeight,
+            sheetWidth = columns * frameWidth,
+            sheetHeight = rows * frameHeight,
+        )
     }
 }
 
 @Immutable
-data class StoryboardFrame(val url: String, val x: Int, val y: Int, val width: Int, val height: Int)
+data class StoryboardFrame(
+    val url: String,
+    val x: Int,
+    val y: Int,
+    val width: Int,
+    val height: Int,
+    /** The whole sheet's pixel size, so a copy decoded smaller still crops the right spot. */
+    val sheetWidth: Int = width,
+    val sheetHeight: Int = height,
+)
 
 @Immutable
 data class ChannelDetails(
@@ -337,12 +354,28 @@ object YouTube {
  */
 object StreamCache {
     private const val MAX_AGE_MS = 4 * 60 * 60 * 1000L
+    /**
+     * Entries kept at once. Each holds a whole video's details and streams; before, every
+     * video opened in a session stayed for the whole process (GitHub #32).
+     */
+    private const val MAX_ENTRIES = 40
     /** A load whose stream request was refused ([keepRefused]): the next open after this tries again. */
     private const val REFUSED_MAX_AGE_MS = 10 * 60 * 1000L
     private class Entry(val info: StreamInfo, val loadedAt: Long, val refused: Boolean = false) {
         val fresh get() = System.currentTimeMillis() - loadedAt < if (refused) REFUSED_MAX_AGE_MS else MAX_AGE_MS
     }
     private val entries = ConcurrentHashMap<String, Entry>()
+
+    /** Drops what has expired, then the oldest, until the map is small again. */
+    fun trim() {
+        val now = System.currentTimeMillis()
+        entries.entries.removeAll { now - it.value.loadedAt >= MAX_AGE_MS }
+        if (entries.size <= MAX_ENTRIES) return
+        entries.entries
+            .sortedBy { it.value.loadedAt }
+            .take(entries.size - MAX_ENTRIES)
+            .forEach { entries.remove(it.key, it.value) }
+    }
 
     /**
      * Stream URLs are signed for the network they were fetched on and expire; a stale one
@@ -361,6 +394,7 @@ object StreamCache {
      */
     fun keepRefused(id: String, info: StreamInfo) {
         entries[id] = Entry(info, System.currentTimeMillis(), refused = true)
+        trim()
     }
 
     /**
@@ -380,6 +414,7 @@ object StreamCache {
                 // cached and the load can be retried. A live manifest is a real stream.
                 if (!picked.usesSeparate && it.liveSource() == null && BotCheck.refusedSince(id, startedAt)) throw StreamsRefused(id, it)
                 entries[id] = Entry(it, System.currentTimeMillis())
+                trim()
                 Net.noteMediaHost((picked.video ?: picked.muxed)?.content)
             }
         }

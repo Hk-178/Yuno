@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,7 +22,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.schabi.newpipe.extractor.stream.Frameset
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.min
 
 /**
@@ -30,8 +30,23 @@ import kotlin.math.min
  */
 object ScrubStoryboards {
     private const val TAG = "Yuno"
-    private val framesets = ConcurrentHashMap<String, Frameset>()
-    private val sprites = ConcurrentHashMap<String, Bitmap>()
+    /** Storyboards kept for the scrub previews; an older video's sheet is one fetch away. */
+    private const val KEPT_FRAME_SETS = 24
+    /** Decoded sprite sheets kept at once, by pixel bytes: the picked level is a few hundred KB each. */
+    private const val KEPT_SPRITE_BYTES = 12 * 1024 * 1024
+
+    // Both bounded: before, every video scrubbed in a session kept its sheet for the whole
+    // process, and a long session ran the heap out (GitHub #32: OOM at 512 MB).
+    private val framesets = LruCache<String, Frameset>(KEPT_FRAME_SETS)
+    private val sprites = object : LruCache<String, Bitmap>(KEPT_SPRITE_BYTES) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+    }
+
+    /** Drops the decoded sheets (memory pressure). They reload on the next scrub. */
+    fun trim() {
+        sprites.evictAll()
+        framesets.evictAll()
+    }
 
     suspend fun preload(videoId: String) {
         withContext(Dispatchers.IO) { resolveFrameset(videoId) }
@@ -45,7 +60,7 @@ object ScrubStoryboards {
         val set = resolveFrameset(videoId) ?: return@withContext null
         val b = set.getFrameBoundsAt(positionMs)
         val url = set.urls.getOrNull(b[0]) ?: return@withContext null
-        val sprite = sprites[url] ?: fetchBitmap(url)?.also { sprites[url] = it } ?: return@withContext null
+        val sprite = sprites.get(url) ?: fetchBitmap(url)?.also { sprites.put(url, it) } ?: return@withContext null
         val left = b[1].coerceIn(0, sprite.width - 1)
         val top = b[2].coerceIn(0, sprite.height - 1)
         val right = b[3].coerceIn(left + 1, sprite.width)
@@ -57,7 +72,7 @@ object ScrubStoryboards {
     }
 
     private fun resolveFrameset(videoId: String): Frameset? {
-        framesets[videoId]?.let { return it }
+        framesets.get(videoId)?.let { return it }
         val info = runCatching {
             StreamCache.get(videoId) ?: StreamCache.getOrLoad(videoId)
         }.getOrNull()
@@ -69,7 +84,7 @@ object ScrubStoryboards {
         val byArea = sets.sortedBy { it.frameWidth * it.frameHeight }
         // One step above the tiny default (48×27 → 80×45 on most videos); fall back if only one level.
         val pick = byArea.getOrNull(1) ?: byArea.firstOrNull() ?: return null
-        framesets[videoId] = pick
+        framesets.put(videoId, pick)
         Log.i(
             TAG,
             "scrub preview: ${pick.frameWidth}×${pick.frameHeight}, " +

@@ -21,13 +21,18 @@ import androidx.compose.ui.unit.IntSize
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
-import coil.size.Size as CoilSize
 import kotlinx.coroutines.CoroutineScope
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /** Storyboard sheets kept decoded at once; the rest reload from Coil's disk cache. */
-private const val SheetsKept = 24
+private const val SheetsKept = 6
+/**
+ * The longest side a sheet is decoded at. Frames are drawn a few dozen dp tall, so the
+ * original (up to 3200 × 1800, ~23 MB) was mostly thrown away — 24 of those filled the
+ * 512 MB heap by themselves (GitHub #32).
+ */
+private const val SheetMaxPx = 1280
 
 internal class StoryboardSheets(private val scope: CoroutineScope, private val context: Context) {
     val loaded = mutableStateMapOf<String, ImageBitmap>()
@@ -39,7 +44,7 @@ internal class StoryboardSheets(private val scope: CoroutineScope, private val c
         while (asked.size > SheetsKept) asked.first().let { asked.remove(it); loaded.remove(it) }
         scope.launch {
             try {
-                val request = ImageRequest.Builder(context).data(url).size(CoilSize.ORIGINAL).build()
+                val request = ImageRequest.Builder(context).data(url).size(SheetMaxPx, SheetMaxPx).build()
                 val bitmap = ((context.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
                 if (bitmap != null && url in asked) loaded[url] = bitmap.asImageBitmap()
             } finally {
@@ -57,12 +62,17 @@ internal fun rememberStoryboardSheets(player: PlayerState): StoryboardSheets {
 }
 
 private fun DrawScope.drawStoryboardFrame(image: ImageBitmap, frame: StoryboardFrame) {
-    val x = frame.x.coerceIn(0, (image.width - 1).coerceAtLeast(0))
-    val y = frame.y.coerceIn(0, (image.height - 1).coerceAtLeast(0))
+    // The sheet may have been decoded smaller than its original pixels, so the frame's
+    // coordinates are scaled to the copy that actually arrived.
+    val scale = if (frame.sheetWidth > 0) image.width.toFloat() / frame.sheetWidth else 1f
+    val x = (frame.x * scale).roundToInt().coerceIn(0, (image.width - 1).coerceAtLeast(0))
+    val y = (frame.y * scale).roundToInt().coerceIn(0, (image.height - 1).coerceAtLeast(0))
+    val w = (frame.width * scale).roundToInt().coerceAtLeast(1).coerceAtMost(image.width - x)
+    val h = (frame.height * scale).roundToInt().coerceAtLeast(1).coerceAtMost(image.height - y)
     drawImage(
         image,
         srcOffset = IntOffset(x, y),
-        srcSize = IntSize(frame.width.coerceAtMost(image.width - x), frame.height.coerceAtMost(image.height - y)),
+        srcSize = IntSize(w, h),
         dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
         filterQuality = FilterQuality.Medium,
     )
