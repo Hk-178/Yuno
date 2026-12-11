@@ -2,8 +2,10 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, "fix/**"]
   pull_request:
+  # Run it by hand from the Actions tab, on any branch.
+  workflow_dispatch:
 
 jobs:
   build:
