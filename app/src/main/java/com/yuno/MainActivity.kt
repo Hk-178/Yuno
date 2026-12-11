@@ -126,6 +126,7 @@ class MainActivity : ComponentActivity() {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         NewVideos.takeVideo(intent)?.let { NewVideos.opening = it }
+        VideoLinks.takeVideo(intent)?.let { VideoLinks.opening = it }
         setContent { YunoTheme { YunoApp() } }
     }
 
@@ -133,6 +134,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         NewVideos.takeVideo(intent)?.let { NewVideos.opening = it }
+        VideoLinks.takeVideo(intent)?.let { VideoLinks.opening = it }
     }
 
     override fun onStart() {
@@ -243,9 +245,10 @@ fun YunoApp() {
         shortsListOnTab = false
         shortsBackTo = null
     }
-    LaunchedEffect(NewVideos.opening) {
-        val video = NewVideos.opening ?: return@LaunchedEffect
+    LaunchedEffect(NewVideos.opening, VideoLinks.opening) {
+        val video = NewVideos.opening ?: VideoLinks.opening ?: return@LaunchedEffect
         NewVideos.opening = null
+        VideoLinks.opening = null
         dropStack()
         if (tab == Tab.Shorts) tab = shortsFrom
         player.open(video)
