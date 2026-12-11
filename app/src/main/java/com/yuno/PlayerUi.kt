@@ -286,7 +286,7 @@ fun PlayerScreen(
                             }
                         }
                         if (descriptionOpen && details != null) {
-                            TimestampText(
+                            RichText(
                                 details.description,
                                 onSeek = { state.seekTo(it) },
                                 modifier = Modifier.padding(top = 10.dp),
@@ -804,6 +804,7 @@ private fun SubscribeButton(subscribed: Boolean, onClick: () -> Unit) {
  */
 @Composable
 private fun PlayerActions(state: PlayerState) {
+    var showDownloads by remember { mutableStateOf(false) }
     Row(
         Modifier
             .padding(top = 14.dp)
@@ -824,7 +825,16 @@ private fun PlayerActions(state: PlayerState) {
             shape = RoundedCornerShape(22.dp),
             description = "Share",
         ) { item?.let { shareLink(context, "https://youtu.be/${it.id}", it.title) } }
+        ActionPill(
+            icon = YunoIcons.Download,
+            label = "Download",
+            active = false,
+            flourish = null,
+            shape = RoundedCornerShape(22.dp),
+            description = "Download",
+        ) { showDownloads = true }
     }
+    if (showDownloads) DownloadSheet(state, onDismiss = { showDownloads = false })
 }
 
 /** Lays the content out [x] wider on each side than the parent's padding allows. */

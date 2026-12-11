@@ -61,7 +61,9 @@ import com.yuno.icons.SfIcons
  * is. The middle keeps swipe down to leave fullscreen ([onSwipeDown]). Nothing is taken before
  * touch slop, so taps and double-tap seek are untouched. The brightness is the window's own
  * (the system setting is never changed) and goes back to the system's when fullscreen closes,
- * or as soon as a drag reaches the bottom: then adaptive brightness runs the screen again.
+ * or once a drag passes a little below the bottom: then adaptive brightness runs the screen again.
+ * A drag keeps a level a little under zero so the auto band is easy to reach, and an upward drag
+ * out of auto starts just under the threshold instead of jumping to the system's own level.
  * Brightness levels are on Android's own slider curve ([toSlider] / [fromSlider]), not the raw
  * linear value: on that, the top half of a drag barely changed anything, everything happened
  * in the bottom third, and the pill disagreed with the system slider (40% vs its 82%).
@@ -81,6 +83,11 @@ class FullscreenSliders(context: Context, playerWindow: android.view.Window? = n
      * minimum" jump).
      */
     private var sessionSlider: Float? = null
+    /**
+     * The drag's own level, which may sit a little below zero: the band where the phone's auto
+     * brightness has the screen. It stops at [AutoFloor], so a long drag down is easy to undo.
+     */
+    private var rawLevel = 0f
 
     /** What's being dragged right now (null: nothing), and its level, 0..1. */
     var active by mutableStateOf<Kind?>(null)
@@ -99,6 +106,7 @@ class FullscreenSliders(context: Context, playerWindow: android.view.Window? = n
             Kind.Brightness -> currentBrightness()
             Kind.Volume -> audio!!.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVolume
         }
+        rawLevel = level
         active = kind
         shown = kind
         touchedAt = System.nanoTime()
@@ -108,14 +116,19 @@ class FullscreenSliders(context: Context, playerWindow: android.view.Window? = n
     /** [fraction] of the full range; positive = more. */
     fun move(fraction: Float) {
         val kind = active ?: return
-        level = (level + fraction).coerceIn(0f, 1f)
         touchedAt = System.nanoTime()
         when (kind) {
-            // All the way down = "let the phone decide": the window stops keeping a level, so
-            // adaptive brightness takes the screen back (it keeps using the system's setting).
-            Kind.Brightness -> if (level <= 0f) releaseBrightness() else setBrightness(level)
+            // Past a little below the bottom = "let the phone decide": the window stops keeping
+            // a level, so adaptive brightness takes the screen back (it keeps using the
+            // system's setting). The drag keeps its own level so it can come back up.
+            Kind.Brightness -> {
+                rawLevel = (rawLevel + fraction).coerceIn(AutoFloor, 1f)
+                level = rawLevel.coerceIn(0f, 1f)
+                if (rawLevel < AutoBelow) releaseBrightness() else setBrightness(rawLevel)
+            }
             // Whole steps only; the level itself stays fractional so slow drags still get there.
             Kind.Volume -> {
+                level = (level + fraction).coerceIn(0f, 1f)
                 val step = (level * maxVolume).roundToInt()
                 if (step != audio?.getStreamVolume(AudioManager.STREAM_MUSIC)) audio?.setStreamVolume(AudioManager.STREAM_MUSIC, step, 0)
             }
@@ -140,6 +153,9 @@ class FullscreenSliders(context: Context, playerWindow: android.view.Window? = n
     private fun currentBrightness(): Float {
         sessionSlider?.let { return it }
         val own = window?.attributes?.screenBrightness ?: -1f
+        // No level of our own means the phone's auto brightness is in charge: start just under
+        // the threshold, so the first nudge up leaves auto instead of jumping to the old level.
+        if (own < 0f) return AutoSeed
         if (own >= 0f) return toSlider(own)
         val system = runCatching { Settings.System.getInt(activity?.contentResolver, Settings.System.SCREEN_BRIGHTNESS) }.getOrDefault(128)
         // The setting's 1..255 is the 0..1 brightness, linearly (BrightnessSynchronizer).
@@ -201,6 +217,15 @@ internal fun fromSlider(slider: Float): Float {
  * height: top to bottom took two full swipes (Derek, 2026-10-29).
  */
 private const val SwipeRangeShare = 0.4f
+/**
+ * The level a drag out of auto brightness starts from: just under [AutoBelow], so the first small
+ * nudge up takes the screen over from the phone's own choice without a jump.
+ */
+private const val AutoSeed = -0.06f
+/** Below this, a brightness drag means auto: the phone's adaptive brightness runs the screen. */
+private const val AutoBelow = -0.05f
+/** The lowest a drag banks; below this a long pull down would be hard to undo. */
+private const val AutoFloor = -0.12f
 /**
  * The dimmest the window is set to. Exactly 0 is "brightness off" to the window manager, and
  * some phones (ColorOS) hand the screen back to adaptive brightness at the very bottom of the

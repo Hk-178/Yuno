@@ -613,9 +613,7 @@ private fun CommentRow(comment: Comment, state: CommentsState, isReply: Boolean 
                 displayAge(comment.ago)?.let { Text(it, color = c.onSurfaceVariant, fontSize = 12.sp, maxLines = 1) }
             }
             Spacer(Modifier.height(3.dp))
-            val seek = state.onSeek
-            if (seek == null) Text(comment.text, fontSize = 14.sp, lineHeight = 20.sp)
-            else TimestampText(comment.text, onSeek = seek, fontSize = 14.sp, lineHeight = 20.sp)
+            RichText(comment.text, onSeek = state.onSeek, fontSize = 14.sp, lineHeight = 20.sp)
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // Like (signed in): pops like the video's like, and the count follows.
