@@ -1,15 +1,19 @@
 package com.yuno
 
 import android.Manifest
-import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
-import android.net.Uri
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
-import android.widget.Toast
+import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -44,128 +49,356 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.media3.common.C
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.MediaFormatUtil
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.muxer.BufferInfo
+import androidx.media3.muxer.Mp4Muxer
 import com.yuno.icons.YunoIcons
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.schabi.newpipe.extractor.MediaFormat
-import org.schabi.newpipe.extractor.stream.DeliveryMethod
+import okhttp3.Request
+import org.schabi.newpipe.extractor.MediaFormat as StreamFormat
+import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.VideoStream
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
 
-/** One file the video offers: a combined stream (picture and sound) or the sound alone. */
+/** One entry of the download list: a video height (with sound once joined) or the sound alone. */
 @Immutable
-data class DownloadOption(
-    val title: String,
-    val detail: String,
-    val url: String,
-    val fileName: String,
-    val mime: String,
-)
+data class DownloadOption(val title: String, val detail: String, val height: Int?)
 
 /**
- * Downloads through Android's DownloadManager: the file lands in the phone's Downloads/Yuno
- * folder, the system shows the progress, and the file stays after the app closes.
+ * Downloads through the app itself, so a video and its sound can be joined into one file:
  *
- * Only YouTube's combined streams come with sound. YouTube serves the higher heights as picture
- * only, and joining picture and sound needs a muxer the app does not have yet, so the list holds
- * the combined heights plus one sound-only file.
+ * 1. YouTube serves high heights as picture only and the sound as a separate file. Both are
+ *    downloaded, then joined into one MP4 with Media3's Mp4Muxer (the same way Flow does it).
+ *    H.264, HEVC, VP9 and AV1 video with AAC sound go in, so 4K is possible.
+ * 2. When YouTube already has a combined stream at that height, it is saved as it comes.
+ * 3. The sound alone is saved as M4A.
+ *
+ * The file is named after the video, and lands in the phone's Downloads/Yuno folder.
  */
 object VideoDownloads {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var job: Job? = null
+
+    /** 0..1 while a download runs; null when none does. */
+    var progress by mutableStateOf<Float?>(null)
+        private set
+    /** What the running download is doing, for the sheet. */
+    var status by mutableStateOf<String?>(null)
+        private set
+    /** The last result: the saved file's name, or what went wrong. */
+    var message by mutableStateOf<String?>(null)
+        private set
+
+    val busy: Boolean get() = job?.isActive == true
+
     /** The downloads [id] offers. Blocking: call from IO. */
     suspend fun options(id: String): List<DownloadOption> = withContext(Dispatchers.IO) {
         val info = runCatching { BotCheck.retrying(id) { StreamCache.getOrLoad(id) } }.getOrNull()
             ?: return@withContext emptyList()
-        build(info, id)
+        build(info)
     }
 
-    internal fun build(info: StreamInfo, id: String): List<DownloadOption> {
-        val combined = info.videoStreams
-            .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.height in 1..1080 }
-            .groupBy { it.height }
-            .mapNotNull { (_, same) ->
-                same.sortedWith(
-                    compareBy<org.schabi.newpipe.extractor.stream.VideoStream> { if (it.format == MediaFormat.MPEG_4) 0 else 1 }
-                        .thenByDescending { it.fps },
-                ).firstOrNull()
+    internal fun build(info: StreamInfo): List<DownloadOption> {
+        val heights = (info.videoStreams.asSequence() + info.videoOnlyStreams.asSequence())
+            .filter { it.isUrl && it.height in 1..4320 }
+            .map { it.height }
+            .distinct()
+            .sortedDescending()
+            .toList()
+        val rows = heights.map { h -> DownloadOption("${h}p", "MP4 with sound", h) }
+        return rows + DownloadOption("Sound only", "M4A audio", null)
+    }
+
+    fun start(context: Context, id: String, title: String, option: DownloadOption) {
+        if (busy) return
+        val app = context.applicationContext
+        message = null
+        progress = 0f
+        status = "Starting…"
+        job = scope.launch {
+            val result = runCatching { save(app, id, title, option) { p, s -> progress = p; status = s } }
+            progress = null
+            status = null
+            message = result.fold(
+                onSuccess = { "Saved $it" },
+                onFailure = { "Download failed: ${it.message ?: "unknown error"}" },
+            )
+        }
+    }
+
+    private fun save(
+        context: Context,
+        id: String,
+        title: String,
+        option: DownloadOption,
+        onProgress: (Float, String) -> Unit,
+    ): String {
+        val info = BotCheck.retryingBlocking(id) { StreamCache.getOrLoad(id) }
+        val dir = File(context.cacheDir, "download").apply { mkdirs() }
+        try {
+            val sound = pickSound(info)
+            if (option.height == null) {
+                val track = sound ?: error("no sound track")
+                val ext = extension(track.format)
+                val file = File(dir, "sound.$ext")
+                download(track.content, file) { f -> onProgress(f * 0.9f, "Downloading sound…") }
+                onProgress(0.97f, "Saving…")
+                return publish(context, file, fileName(title, ext), if (ext == "m4a") "audio/mp4" else "audio/webm")
             }
-            .sortedByDescending { it.height }
-            .map { s ->
-                DownloadOption(
-                    title = "${s.height}p",
-                    detail = "${containerName(s.format)} with sound",
-                    url = s.content,
-                    fileName = fileName(info.name, id, s.format),
-                    mime = mimeOf(s.format),
-                )
+            val video = pickVideo(info, option.height) ?: error("no ${option.height}p stream")
+            if (info.videoStreams.any { it.content == video.content }) {
+                // YouTube already gives this height with sound: save it as it comes.
+                val ext = extension(video.format)
+                val file = File(dir, "video.$ext")
+                download(video.content, file) { f -> onProgress(f * 0.9f, "Downloading…") }
+                onProgress(0.97f, "Saving…")
+                return publish(context, file, fileName(title, ext), if (ext == "webm") "video/webm" else "video/mp4")
             }
-        val sound = info.audioStreams
-            .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
+            val track = sound ?: error("no sound track to join")
+            val videoFile = File(dir, "video.in")
+            val soundFile = File(dir, "sound.in")
+            download(video.content, videoFile) { f -> onProgress(f * 0.5f, "Downloading video…") }
+            download(track.content, soundFile) { f -> onProgress(0.5f + f * 0.2f, "Downloading sound…") }
+            val joined = File(dir, "joined.mp4")
+            Mp4Join.join(videoFile, soundFile, joined) { f -> onProgress(0.7f + f * 0.25f, "Joining sound and video…") }
+            onProgress(0.97f, "Saving…")
+            return publish(context, joined, fileName(title, "mp4"), "video/mp4")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    private fun pickVideo(info: StreamInfo, height: Int): VideoStream? {
+        fun rank(format: StreamFormat?) = when (format) {
+            StreamFormat.MPEG_4 -> 0
+            StreamFormat.WEBM -> 1
+            else -> 2
+        }
+        val only = info.videoOnlyStreams.filter { it.isUrl && it.height == height }
+        val muxed = info.videoStreams.filter { it.isUrl && it.height == height }
+        return (only.sortedBy { rank(it.format) }.firstOrNull())
+            ?: muxed.sortedBy { rank(it.format) }.firstOrNull()
+    }
+
+    /** AAC first: an MP4 can hold it, so the sound joins any video height. */
+    private fun pickSound(info: StreamInfo): AudioStream? =
+        info.audioStreams
+            .filter { it.isUrl }
             .sortedWith(
-                compareBy<org.schabi.newpipe.extractor.stream.AudioStream> { if (it.format == MediaFormat.M4A) 0 else 1 }
+                compareBy<AudioStream> { if (it.format == StreamFormat.M4A) 0 else 1 }
+                    .thenBy { if (it.audioTrackType == null || it.audioTrackType == AudioTrackType.ORIGINAL) 0 else 1 }
                     .thenByDescending { it.averageBitrate },
             )
             .firstOrNull()
-        val soundOnly = sound?.let {
-            listOf(
-                DownloadOption(
-                    title = "Sound only",
-                    detail = containerName(it.format) +
-                        (if (it.averageBitrate > 0) " ${it.averageBitrate / 1000} kbps" else ""),
-                    url = it.content,
-                    fileName = fileName(info.name, id, it.format),
-                    mime = mimeOf(it.format),
-                ),
-            )
-        }.orEmpty()
-        return combined + soundOnly
+
+    private fun download(url: String, target: File, onFraction: (Float) -> Unit) {
+        val request = Request.Builder().url(url).header("User-Agent", Net.USER_AGENT).build()
+        Net.client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) error("HTTP ${response.code}")
+            val body = response.body ?: error("empty answer")
+            val total = body.contentLength()
+            body.byteStream().use { input ->
+                target.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var done = 0L
+                    var lastPercent = -1
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                        done += read
+                        if (total > 0) {
+                            val percent = (done * 100 / total).toInt().coerceIn(0, 100)
+                            if (percent != lastPercent) {
+                                lastPercent = percent
+                                onFraction(percent / 100f)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    /** Hands [option] to the system's downloader; false if it could not start. */
-    fun start(context: Context, option: DownloadOption): Boolean = runCatching {
-        val request = DownloadManager.Request(Uri.parse(option.url))
-            .setTitle(option.title)
-            .setDescription(option.fileName)
-            .setMimeType(option.mime)
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .addRequestHeader("User-Agent", Net.USER_AGENT)
-            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Yuno/" + option.fileName)
-        context.getSystemService(DownloadManager::class.java)?.enqueue(request)
-        true
-    }.getOrDefault(false)
+    /** Writes [source] into the public Downloads/Yuno folder under [name]; returns the name. */
+    private fun publish(context: Context, source: File, name: String, mime: String): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            publishModern(context, source, name, mime)
+        } else {
+            val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Yuno")
+            folder.mkdirs()
+            val target = File(folder, name)
+            source.copyTo(target, overwrite = true)
+            MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), arrayOf(mime), null)
+        }
+        return name
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun publishModern(context: Context, source: File, name: String, mime: String) {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Yuno")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: error("could not create the file")
+        try {
+            resolver.openOutputStream(uri)?.use { out -> source.inputStream().use { it.copyTo(out) } }
+                ?: error("could not write the file")
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } catch (e: Exception) {
+            resolver.delete(uri, null, null)
+            throw e
+        }
+    }
+
+    private fun extension(format: StreamFormat?): String = when (format) {
+        StreamFormat.M4A -> "m4a"
+        StreamFormat.WEBM, StreamFormat.WEBMA_OPUS -> "webm"
+        else -> "mp4"
+    }
+
+    /** The video's own name, at most 90 characters, then the id so two videos never clash. */
+    internal fun fileName(title: String, extension: String, id: String? = null): String {
+        val clean = title.replace(Regex("[^A-Za-z0-9 _.-]"), "_").trim().trim('.').take(90).ifBlank { "video" }
+        val idPart = id?.takeIf { it.isNotBlank() }?.let { " [$it]" }.orEmpty()
+        return "$clean$idPart.$extension"
+    }
 
     /** Android 9 and older need the storage permission to write the public Downloads folder. */
     fun needsPermission(context: Context): Boolean =
         Build.VERSION.SDK_INT < 29 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+}
 
-    private fun containerName(format: MediaFormat?): String = when (format) {
-        MediaFormat.MPEG_4, MediaFormat.M4A -> "MP4"
-        MediaFormat.WEBM, MediaFormat.WEBMA_OPUS -> "WebM"
-        else -> "file"
+/**
+ * Joins a picture-only video file and a sound file into one MP4, without re-encoding: every
+ * sample is copied in timestamp order. Works for H.264, HEVC, VP9 and AV1 video with AAC sound
+ * (Media3's Mp4Muxer), so a 4K picture keeps its 4K size.
+ */
+@OptIn(UnstableApi::class)
+internal object Mp4Join {
+    private const val END_OF_STREAM = -1L
+    private val SUPPORTED_VIDEO = setOf(MimeTypes.VIDEO_H264, MimeTypes.VIDEO_H265, MimeTypes.VIDEO_VP9, MimeTypes.VIDEO_AV1)
+
+    private class Input(val extractor: MediaExtractor, val format: MediaFormat, val video: Boolean) {
+        var track = C.INDEX_UNSET
+        var done = false
+        val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else C.TIME_UNSET
     }
 
-    private fun extension(format: MediaFormat?): String = when (format) {
-        MediaFormat.WEBM, MediaFormat.WEBMA_OPUS -> "webm"
-        MediaFormat.M4A -> "m4a"
-        else -> "mp4"
+    fun join(videoFile: File, soundFile: File, out: File, onProgress: (Float) -> Unit) {
+        val inputs = listOf(open(videoFile, video = true), open(soundFile, video = false))
+        var finished = false
+        try {
+            FileOutputStream(out).use { stream ->
+                @Suppress("DEPRECATION")
+                val muxer = Mp4Muxer.Builder(stream).build()
+                var closed = false
+                try {
+                    inputs.forEach { input -> input.track = muxer.addTrack(MediaFormatUtil.createFormatFromMediaFormat(input.format)) }
+                    copy(inputs, muxer, onProgress)
+                    muxer.close()
+                    closed = true
+                } finally {
+                    if (!closed) runCatching { muxer.close() }
+                }
+            }
+            finished = true
+        } finally {
+            inputs.forEach { runCatching { it.extractor.release() } }
+            if (!finished) out.delete()
+        }
     }
 
-    private fun mimeOf(format: MediaFormat?): String = when (format) {
-        MediaFormat.WEBM, MediaFormat.WEBMA_OPUS -> "video/webm"
-        MediaFormat.M4A -> "audio/mp4"
-        else -> "video/mp4"
+    private fun open(file: File, video: Boolean): Input {
+        if (!file.isFile || file.length() == 0L) error("missing or empty file: ${file.name}")
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(file.path)
+            val prefix = if (video) "video/" else "audio/"
+            val index = (0 until extractor.trackCount).firstOrNull {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith(prefix) == true
+            } ?: error("no ${prefix}track in ${file.name}")
+            val format = extractor.getTrackFormat(index)
+            val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+            if (video && mime !in SUPPORTED_VIDEO) error("video codec $mime cannot go into an MP4")
+            if (!video && mime != MimeTypes.AUDIO_AAC) error("sound codec $mime cannot go into an MP4")
+            extractor.selectTrack(index)
+            extractor.seekTo(0L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            return Input(extractor, format, video)
+        } catch (e: Exception) {
+            extractor.release()
+            throw e
+        }
     }
 
-    internal fun fileName(title: String, id: String, format: MediaFormat?): String {
-        val clean = title.replace(Regex("[^A-Za-z0-9 _.-]"), "_").trim().trim('.').take(70).ifBlank { "video" }
-        return "$clean [$id].${extension(format)}"
+    private fun copy(inputs: List<Input>, muxer: Mp4Muxer, onProgress: (Float) -> Unit) {
+        val totalUs = inputs.maxOf { it.durationUs }.takeIf { it > 0 }
+        var buffer = ByteBuffer.allocateDirect(1 shl 20)
+        var lastPercent = -1
+        while (true) {
+            var next: Input? = null
+            var timeUs = Long.MAX_VALUE
+            for (input in inputs) {
+                if (input.done) continue
+                val sampleTime = input.extractor.sampleTime
+                if (sampleTime == END_OF_STREAM) input.done = true
+                else if (next == null || sampleTime < timeUs) {
+                    next = input
+                    timeUs = sampleTime
+                }
+            }
+            if (next == null) return
+            val extractor = next.extractor
+            val needed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                extractor.sampleSize
+            } else {
+                MediaFormatUtil.getInteger(next.format, MediaFormat.KEY_MAX_INPUT_SIZE, 8 shl 20).toLong()
+            }
+            if (needed > buffer.capacity()) buffer = ByteBuffer.allocateDirect((needed + needed / 4).toInt())
+            buffer.clear()
+            val size = extractor.readSampleData(buffer, 0)
+            if (size < 0) {
+                next.done = true
+                continue
+            }
+            buffer.position(0).limit(size)
+            val flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) C.BUFFER_FLAG_KEY_FRAME else 0
+            muxer.writeSampleData(next.track, buffer, BufferInfo(timeUs, size, flags))
+            extractor.advance()
+            if (totalUs != null) {
+                val percent = (timeUs * 100 / totalUs).toInt().coerceIn(0, 99)
+                if (percent != lastPercent) {
+                    lastPercent = percent
+                    onProgress(percent / 100f)
+                }
+            }
+        }
     }
 }
 
-/** The download choices for the open video: heights with sound, then sound alone. */
+/** The download choices for the open video: every height, then the sound alone. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DownloadSheet(state: PlayerState, onDismiss: () -> Unit) {
@@ -173,28 +406,21 @@ fun DownloadSheet(state: PlayerState, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val c = MaterialTheme.colorScheme
     var options by remember(item.id) { mutableStateOf<List<DownloadOption>?>(null) }
-
-    fun startNow(option: DownloadOption) {
-        if (VideoDownloads.start(context, option)) {
-            Toast.makeText(context, "Downloading ${option.fileName}", Toast.LENGTH_SHORT).show()
-            onDismiss()
-        } else {
-            Toast.makeText(context, "Could not start the download", Toast.LENGTH_SHORT).show()
-        }
-    }
-
     var waiting by remember { mutableStateOf<DownloadOption?>(null) }
+
+    fun begin(option: DownloadOption) = VideoDownloads.start(context, item.id, item.title, option)
+
     val askPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val option = waiting
         waiting = null
-        if (granted && option != null) startNow(option)
-        else if (!granted) Toast.makeText(context, "Storage permission is needed to save the file", Toast.LENGTH_SHORT).show()
+        if (granted && option != null) begin(option)
     }
     fun choose(option: DownloadOption) {
+        if (VideoDownloads.busy) return
         if (VideoDownloads.needsPermission(context)) {
             waiting = option
             askPermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        } else startNow(option)
+        } else begin(option)
     }
 
     LaunchedEffect(item.id) { options = VideoDownloads.options(item.id) }
@@ -213,9 +439,27 @@ fun DownloadSheet(state: PlayerState, onDismiss: () -> Unit) {
             Text(
                 item.title,
                 color = c.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                maxLines = 2,
                 modifier = Modifier.padding(start = PageGutter, end = PageGutter, bottom = 10.dp),
             )
+            val progress = VideoDownloads.progress
+            val status = VideoDownloads.status
+            if (progress != null) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = PageGutter, vertical = 8.dp)) {
+                    Text(status ?: "Downloading…", color = c.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth(), color = c.primary)
+                }
+            } else {
+                VideoDownloads.message?.let { text ->
+                    Text(
+                        text,
+                        color = if (text.startsWith("Download failed")) c.error else c.onSurfaceVariant,
+                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = PageGutter, end = PageGutter, bottom = 8.dp),
+                    )
+                }
+            }
             val list = options
             when {
                 list == null -> Row(
@@ -231,13 +475,15 @@ fun DownloadSheet(state: PlayerState, onDismiss: () -> Unit) {
                     color = c.onSurfaceVariant, fontSize = 14.sp,
                     modifier = Modifier.padding(horizontal = PageGutter, vertical = 24.dp),
                 )
-                else -> LazyColumn(Modifier.height(320.dp)) {
-                    items(list, key = { it.fileName }) { option -> DownloadRow(option) { choose(option) } }
+                else -> LazyColumn(Modifier.height(340.dp)) {
+                    items(list, key = { it.title }) { option ->
+                        DownloadRow(option, enabled = !VideoDownloads.busy) { choose(option) }
+                    }
                     item { Spacer(Modifier.height(12.dp)) }
                 }
             }
             Text(
-                "Saved in your phone's Downloads/Yuno folder.",
+                "Saved in your phone's Downloads/Yuno folder, named after the video.",
                 color = c.onSurfaceVariant, fontSize = 12.sp,
                 modifier = Modifier.padding(start = PageGutter, end = PageGutter, top = 4.dp, bottom = 14.dp),
             )
@@ -246,12 +492,12 @@ fun DownloadSheet(state: PlayerState, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun DownloadRow(option: DownloadOption, onClick: () -> Unit) {
+private fun DownloadRow(option: DownloadOption, enabled: Boolean, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .pressable(onClick = onClick)
+            .pressable(enabled = enabled, onClick = onClick)
             .padding(horizontal = PageGutter, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

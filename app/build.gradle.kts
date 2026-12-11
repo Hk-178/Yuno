@@ -86,6 +86,8 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
     implementation("androidx.media3:media3-session:$media3")
+    // Joins a downloaded picture track and its sound track into one MP4 (Downloads.kt).
+    implementation("androidx.media3:media3-muxer:$media3")
     implementation("androidx.media3:media3-ui-compose:$media3")
 
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
