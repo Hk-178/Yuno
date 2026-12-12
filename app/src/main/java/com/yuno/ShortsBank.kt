@@ -183,12 +183,6 @@ object ShortsBank {
     /** Bytes these shorts take on the disk now. */
     fun cacheBytes(): Long = runCatching { cache?.cacheSpace }.getOrNull() ?: 0L
 
-    /** Settings › Cache changed the limit: the bytes here follow it from now on. */
-    fun applyCacheLimit() {
-        runCatching { cache?.setEvictor(MediaCache.evictor()) }
-            .onFailure { Log.w("Yuno", "shorts bank: couldn't change the cache limit", it) }
-    }
-
     /** Drops cached bytes nothing needs: neither banked nor held by a player ([inUse] URLs). */
     fun cleanup(inUse: Set<String>) {
         val c = cache ?: return

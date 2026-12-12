@@ -16,7 +16,7 @@ import java.io.File
  * (seen shorts play from the disk) and the picture cache from Coil.
  *
  * Settings › Cache sets how big these may grow, shows what they hold now, and empties them.
- * The limit is applied to the Shorts bank at once, so the folder never grows past it.
+ * The limit is read when the media cache opens, so a new one applies after a restart.
  */
 object MediaCache {
     /** Sizes offered, in MB. 0 is no limit. */
@@ -44,10 +44,9 @@ object MediaCache {
         if (mb !in choices) return
         limitMb = mb
         prefs?.edit()?.putInt(KEY, mb)?.apply()
-        ShortsBank.applyCacheLimit()
     }
 
-    /** What the Shorts bank throws bytes away with, so it stays inside [limitMb]. */
+    /** What the media cache throws bytes away with, so it stays inside [limitMb]. */
     fun evictor(): CacheEvictor =
         if (limitMb <= 0) NoOpCacheEvictor()
         else LeastRecentlyUsedCacheEvictor(limitMb * 1024L * 1024)

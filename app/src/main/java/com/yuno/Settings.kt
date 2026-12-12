@@ -527,7 +527,7 @@ private fun CacheBody(search: SettingsSearch) {
     }
     SearchableSettingsGroup(search, header = stringResource(R.string.settings_cache)) {
         val sizeTitle = "Cache size"
-        val sizeLine = if (MediaCache.unlimited) "No limit" else "${cacheSizeLabel(MediaCache.limitMb)} at most"
+        val sizeLine = if (MediaCache.unlimited) "No limit" else "${cacheSizeLabel(MediaCache.limitMb)} at most, from the next start"
         row(sizeTitle, sizeLine, "cache", "size", "limit", "storage", "space") {
             ChoiceRow(
                 icon = Icons.Rounded.Storage,
