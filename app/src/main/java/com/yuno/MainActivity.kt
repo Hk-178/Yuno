@@ -296,6 +296,23 @@ fun YunoApp() {
         onDispose { rootView.keepScreenOn = false }
     }
 
+    // Settings › Wellbeing counts the time a video plays. The daily limit stops it once a day.
+    DisposableEffect(player.isPlaying, shorts.playing) {
+        Wellbeing.setPlaying(player.isPlaying || shorts.playing)
+        onDispose { Wellbeing.setPlaying(false) }
+    }
+    LaunchedEffect(Wellbeing.limitReached) {
+        if (!Wellbeing.limitReached) return@LaunchedEffect
+        if (player.isPlaying) player.togglePlay()
+        player.actionMessage = "You have watched ${Wellbeing.label(Wellbeing.today)} today, and that is your limit."
+        Wellbeing.clearLimit()
+    }
+    LaunchedEffect(Wellbeing.breakDue) {
+        if (!Wellbeing.breakDue) return@LaunchedEffect
+        player.actionMessage = "You have watched for ${Wellbeing.breakMinutes} minutes. Take a short break."
+        Wellbeing.clearBreak()
+    }
+
     // Opening the player drops any text focus (the search field behind it), so the keyboard
     // can't come back over the video. The page stays put, so closing the player returns to it.
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current

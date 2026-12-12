@@ -11,7 +11,6 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
-import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.dash.DashMediaSource
@@ -71,7 +70,7 @@ object ShortsBank {
 
     fun init(context: Context) {
         runCatching {
-            cache = SimpleCache(File(context.cacheDir, "shorts-bank"), NoOpCacheEvictor(), StandaloneDatabaseProvider(context))
+            cache = SimpleCache(File(context.cacheDir, "shorts-bank"), MediaCache.evictor(), StandaloneDatabaseProvider(context))
         }.onFailure { Log.w("Yuno", "shorts bank: no media cache", it) }
         indexFile = File(context.filesDir, "shorts_bank.json")
         load()
@@ -179,6 +178,15 @@ object ShortsBank {
             "Yuno",
             "shorts bank: ${item.id} banked (${(video.bytes + audio.bytes) / 1024} KB in ${android.os.SystemClock.elapsedRealtime() - startedAt} ms; $size ready)",
         )
+    }
+
+    /** Bytes these shorts take on the disk now. */
+    fun cacheBytes(): Long = runCatching { cache?.cacheSpace }.getOrNull() ?: 0L
+
+    /** Settings › Cache changed the limit: the bytes here follow it from now on. */
+    fun applyCacheLimit() {
+        runCatching { cache?.setEvictor(MediaCache.evictor()) }
+            .onFailure { Log.w("Yuno", "shorts bank: couldn't change the cache limit", it) }
     }
 
     /** Drops cached bytes nothing needs: neither banked nor held by a player ([inUse] URLs). */

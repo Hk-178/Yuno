@@ -14,6 +14,8 @@
     <string name="settings_account">Account</string>
     <string name="settings_about">About</string>
     <string name="settings_sponsorblock" translatable="false">SponsorBlock</string>
+    <string name="settings_cache">Cache</string>
+    <string name="settings_wellbeing">Wellbeing</string>
     <!-- A quick toggle's state. -->
     <string name="settings_on">On</string>
     <string name="settings_off">Off</string>

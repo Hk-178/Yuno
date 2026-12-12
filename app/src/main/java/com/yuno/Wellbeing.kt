@@ -1,0 +1,179 @@
+package com.yuno
+
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Watch time (Settings › Wellbeing): how long videos played today and on each of the past
+ * six days, a daily limit that pauses playback, and a reminder to take a break after a long
+ * sitting. Everything stays on the phone.
+ */
+object Wellbeing {
+    /** Daily limits offered, in minutes. 0 is off. */
+    val limitChoices = listOf(0, 30, 60, 120, 180)
+    /** Break reminders offered, in minutes of one sitting. 0 is off. */
+    val breakChoices = listOf(0, 30, 45, 60, 90)
+
+    private const val PREFS = "wellbeing"
+    private const val KEY_LIMIT = "limit_minutes"
+    private const val KEY_BREAK = "break_minutes"
+    private const val KEY_DAY = "day"
+    private const val KEY_SECONDS = "seconds"
+    private const val DAY_MS = 86_400_000L
+
+    private var prefs: android.content.SharedPreferences? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var job: Job? = null
+    /** Seconds of the sitting that is going on now. */
+    private var sitting = 0L
+    /** The last day the limit was shown for, so it pauses once a day. */
+    private var limitShownDay = -1L
+
+    var limitMinutes by mutableIntStateOf(0)
+        private set
+    var breakMinutes by mutableIntStateOf(0)
+        private set
+    /** Seconds watched today. */
+    var today by mutableLongStateOf(0L)
+        private set
+    /** Seconds watched on each of the last seven days, oldest first; the last one is today. */
+    var week by mutableStateOf(List(7) { 0L })
+        private set
+    /** True when today's time is past [limitMinutes]; the app pauses and clears it. */
+    var limitReached by mutableStateOf(false)
+        private set
+    /** True when this sitting is longer than [breakMinutes]; the app says so and clears it. */
+    var breakDue by mutableStateOf(false)
+        private set
+
+    fun init(context: Context) {
+        prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        limitMinutes = prefs?.getInt(KEY_LIMIT, 0)?.takeIf { it in limitChoices } ?: 0
+        breakMinutes = prefs?.getInt(KEY_BREAK, 0)?.takeIf { it in breakChoices } ?: 0
+        loadToday()
+    }
+
+    fun setLimit(minutes: Int) {
+        if (minutes !in limitChoices) return
+        limitMinutes = minutes
+        prefs?.edit()?.putInt(KEY_LIMIT, minutes)?.apply()
+    }
+
+    fun setBreak(minutes: Int) {
+        if (minutes !in breakChoices) return
+        breakMinutes = minutes
+        prefs?.edit()?.putInt(KEY_BREAK, minutes)?.apply()
+    }
+
+    /** A video started or stopped playing. Counting runs only while one plays. */
+    fun setPlaying(playing: Boolean) {
+        if (playing) {
+            if (job == null) job = scope.launch { count() }
+        } else {
+            job?.cancel()
+            job = null
+            save()
+        }
+    }
+
+    /** The app has paused for the daily limit. */
+    fun clearLimit() {
+        limitReached = false
+    }
+
+    /** The app has shown the break reminder. */
+    fun clearBreak() {
+        breakDue = false
+    }
+
+    /** Forgets every recorded day and stops counting this sitting. */
+    fun reset() {
+        sitting = 0
+        today = 0
+        week = List(7) { 0L }
+        limitShownDay = -1
+        prefs?.edit()?.clear()?.putLong(KEY_DAY, epochDay())?.putLong(KEY_SECONDS, 0)?.apply()
+    }
+
+    /** "1 h 20 min", "12 min", "Under a minute". */
+    fun label(seconds: Long): String {
+        val minutes = seconds / 60
+        return when {
+            minutes <= 0 -> "Under a minute"
+            minutes < 60 -> "$minutes min"
+            else -> "${minutes / 60} h ${(minutes % 60).toString().padStart(2, '0')} min"
+        }
+    }
+
+    /** The short weekday of each day in [week], oldest first; the last is "Today". */
+    fun weekLabels(): List<String> {
+        val format = SimpleDateFormat("EEE", Locale.getDefault())
+        val day = epochDay()
+        return (6 downTo 0).map { back ->
+            if (back == 0) "Today" else format.format(Date((day - back) * DAY_MS))
+        }
+    }
+
+    private suspend fun count() {
+        var ticks = 0
+        while (true) {
+            delay(1000)
+            tick()
+            if (++ticks % 10 == 0) save()
+        }
+    }
+
+    private fun tick() {
+        if (prefs?.getLong(KEY_DAY, epochDay()) != epochDay()) loadToday()
+        today += 1
+        sitting += 1
+        week = week.drop(1) + today
+        val day = epochDay()
+        if (limitMinutes > 0 && today >= limitMinutes * 60L && limitShownDay != day) {
+            limitShownDay = day
+            limitReached = true
+        }
+        if (breakMinutes > 0 && sitting >= breakMinutes * 60L) {
+            sitting = 0
+            breakDue = true
+        }
+    }
+
+    private fun save() {
+        val p = prefs ?: return
+        val day = epochDay()
+        val edit = p.edit()
+            .putLong(KEY_DAY, day)
+            .putLong(KEY_SECONDS, today)
+            .putLong("d$day", today)
+        // Eight days are enough for the seven-day chart.
+        p.all.keys
+            .filter { it.length > 1 && it[0] == 'd' && (it.drop(1).toLongOrNull() ?: day) < day - 7 }
+            .forEach { edit.remove(it) }
+        edit.apply()
+    }
+
+    private fun loadToday() {
+        val p = prefs ?: return
+        val day = epochDay()
+        today = if (p.getLong(KEY_DAY, day) == day) p.getLong(KEY_SECONDS, 0) else 0
+        week = (6 downTo 0).map { back ->
+            if (back == 0) today else p.getLong("d" + (day - back), 0L)
+        }
+    }
+
+    private fun epochDay(): Long = System.currentTimeMillis() / DAY_MS
+}

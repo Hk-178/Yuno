@@ -41,7 +41,10 @@ class YunoApplication : Application(), ImageLoaderFactory {
         NewVideos.schedule(this)
         SponsorBlock.init(this)
         ShortsSetting.init(this)
+        // Before the bank, whose cache size follows this setting.
+        MediaCache.init(this)
         ShortsBank.init(this)
+        Wellbeing.init(this)
         AppUpdate.init(this)
         // Stream URLs are bound to the network they were fetched on: forget them on a switch.
         getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(

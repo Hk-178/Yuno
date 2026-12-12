@@ -24,28 +24,35 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.yuno.icons.YunoIcons
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -54,13 +61,23 @@ import java.util.Locale
 
 /** A file Yuno saved: its name, where it is, and how big it is. */
 @Immutable
-data class SavedDownload(val name: String, val uri: String, val size: Long, val addedAt: Long, val mime: String)
+data class SavedDownload(
+    val name: String,
+    val uri: String,
+    val size: Long,
+    val addedAt: Long,
+    val mime: String,
+    val path: String? = null,
+    /** The video's picture on this phone, when there is one. */
+    val art: String? = null,
+)
 
 /** What the Downloads page lists: the files in the phone's Downloads/Yuno folder. */
 object SavedDownloads {
     /** Blocking: call from IO. Newest first. */
     fun list(context: Context): List<SavedDownload> =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) fromMediaStore(context) else fromFolder()
+        (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) fromMediaStore(context) else fromFolder())
+            .map { item -> item.copy(art = DownloadArt.file(context, item.name).takeIf { it.isFile }?.path) }
 
     /** Opens a saved file in whatever app plays it. */
     fun open(context: Context, item: SavedDownload) {
@@ -69,6 +86,16 @@ object SavedDownloads {
             .setDataAndType(Uri.parse(item.uri), item.mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
+    }
+
+    /** Removes a saved file and its picture from the phone. Blocking: call from IO. */
+    fun delete(context: Context, item: SavedDownload): Boolean {
+        DownloadArt.delete(context, item.name)
+        if (item.uri.isNotEmpty()) {
+            return runCatching { context.contentResolver.delete(Uri.parse(item.uri), null, null) > 0 }
+                .getOrDefault(false)
+        }
+        return item.path?.let { runCatching { File(it).delete() }.getOrDefault(false) } == true
     }
 
     private fun fromMediaStore(context: Context): List<SavedDownload> {
@@ -119,6 +146,7 @@ object SavedDownloads {
                         "webm" -> if (it.name.startsWith("sound")) "audio/webm" else "video/webm"
                         else -> "video/mp4"
                     },
+                    path = it.absolutePath,
                 )
             }
     }
@@ -134,6 +162,8 @@ fun DownloadsScreen(contentPadding: PaddingValues) {
     val c = MaterialTheme.colorScheme
     var files by remember { mutableStateOf<List<SavedDownload>?>(null) }
     var reload by remember { mutableStateOf(0) }
+    var confirm by remember { mutableStateOf<SavedDownload?>(null) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(reload, VideoDownloads.busy) {
         files = withContext(Dispatchers.IO) { SavedDownloads.list(context) }
@@ -170,6 +200,13 @@ fun DownloadsScreen(contentPadding: PaddingValues) {
                     }
                     Spacer(Modifier.height(8.dp))
                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth(), color = c.primary)
+                    VideoDownloads.transferred?.let { (done, total) ->
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "${fileSize(done)} of ${fileSize(total)}",
+                            color = c.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                        )
+                    }
                 }
             }
         }
@@ -210,15 +247,39 @@ fun DownloadsScreen(contentPadding: PaddingValues) {
                 )
             }
             else -> items(list, key = { it.uri.ifEmpty { it.name } }) { file ->
-                SavedDownloadRow(file) { runCatching { SavedDownloads.open(context, file) } }
+                SavedDownloadRow(
+                    file,
+                    onOpen = { runCatching { SavedDownloads.open(context, file) } },
+                    onDelete = { confirm = file },
+                )
             }
         }
         item(key = "bottom") { Spacer(Modifier.height(24.dp)) }
     }
+
+    confirm?.let { file ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text("Delete this file?") },
+            text = { Text("${file.name} is removed from this phone. It cannot be brought back.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = null
+                    scope.launch {
+                        withContext(Dispatchers.IO) { SavedDownloads.delete(context, file) }
+                        reload++
+                    }
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirm = null }) { Text("Keep") }
+            },
+        )
+    }
 }
 
 @Composable
-private fun SavedDownloadRow(file: SavedDownload, onOpen: () -> Unit) {
+private fun SavedDownloadRow(file: SavedDownload, onOpen: () -> Unit, onDelete: () -> Unit) {
     val c = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
@@ -227,19 +288,41 @@ private fun SavedDownloadRow(file: SavedDownload, onOpen: () -> Unit) {
             .padding(horizontal = PageGutter, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(44.dp).clip(CircleShape).background(c.surfaceContainerHigh), contentAlignment = Alignment.Center) {
-            Icon(YunoIcons.Download, contentDescription = null, tint = c.onSurface, modifier = Modifier.size(20.dp))
+        val art = file.art
+        if (art != null) {
+            AsyncImage(
+                model = File(art),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(width = 72.dp, height = 42.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(c.surfaceContainerHigh),
+            )
+        } else {
+            Box(Modifier.size(44.dp).clip(CircleShape).background(c.surfaceContainerHigh), contentAlignment = Alignment.Center) {
+                Icon(YunoIcons.Download, contentDescription = null, tint = c.onSurface, modifier = Modifier.size(20.dp))
+            }
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(file.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
-                readableSize(file.size) + " · " + SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(file.addedAt * 1000)),
+                fileSize(file.size) + " · " + SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(file.addedAt * 1000)),
                 color = c.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium,
             )
         }
+        Box(
+            Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .pressable(onClick = onDelete),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.Delete, contentDescription = "Delete ${file.name}", tint = c.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        }
         if (file.uri.isNotEmpty()) {
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(4.dp))
             Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = c.primary, modifier = Modifier.size(24.dp))
         }
     }
@@ -270,9 +353,4 @@ fun DownloadsEntry(onOpen: () -> Unit) {
     }
 }
 
-private fun readableSize(bytes: Long): String = when {
-    bytes <= 0 -> "unknown size"
-    bytes < 1024 * 1024 -> "${bytes / 1024} KB"
-    bytes < 1024L * 1024 * 1024 -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024))
-    else -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024 * 1024))
-}
+

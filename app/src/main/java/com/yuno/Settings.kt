@@ -7,6 +7,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,12 +32,14 @@ import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.AlertDialog
@@ -86,6 +89,8 @@ enum class SettingsPage(@StringRes val titleRes: Int, val icon: ImageVector) {
     Appearance(R.string.ui_appearance, SfIcons.Palette),
     Language(R.string.language_title, SfIcons.Language),
     Notifications(R.string.settings_notifications, SfIcons.Notifications),
+    Cache(R.string.settings_cache, Icons.Rounded.Storage),
+    Wellbeing(R.string.settings_wellbeing, SfIcons.Heart),
     About(R.string.settings_about, Icons.Rounded.Info),
     Account(R.string.settings_account, SfIcons.Person),
 }
@@ -174,6 +179,8 @@ private fun MainPage(
         AppearanceBody(search)
         LanguageBody(search)
         NotificationsBody(player, search)
+        CacheBody(search)
+        WellbeingBody(search)
         AboutBody(player, search)
     }
     if (searching && !search.anyMatch) {
@@ -203,6 +210,8 @@ private fun PageBody(
         SettingsPage.Appearance -> AppearanceBody(search)
         SettingsPage.Language -> LanguageBody(search)
         SettingsPage.Notifications -> NotificationsBody(player, search)
+        SettingsPage.Cache -> CacheBody(search)
+        SettingsPage.Wellbeing -> WellbeingBody(search)
         SettingsPage.About -> AboutBody(player, search)
         SettingsPage.Account -> AccountBody(onSignIn, onSignedOut)
     }
@@ -499,6 +508,167 @@ private fun NotificationsBody(player: PlayerState, search: SettingsSearch) {
         }
     }
 }
+
+/**
+ * Settings › Cache: how much the app may keep on the phone, what it holds, and a button
+ * that empties it. The same shape as Flow's Cache page.
+ */
+@Composable
+private fun CacheBody(search: SettingsSearch) {
+    var reload by remember { mutableStateOf(0) }
+    var clearing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(reload) { withContext(Dispatchers.IO) { MediaCache.measure() } }
+    fun measureLater() {
+        scope.launch {
+            withContext(Dispatchers.IO) { MediaCache.measure() }
+            reload++
+        }
+    }
+    SearchableSettingsGroup(search, header = stringResource(R.string.settings_cache)) {
+        val sizeTitle = "Cache size"
+        val sizeLine = if (MediaCache.unlimited) "No limit" else "${cacheSizeLabel(MediaCache.limitMb)} at most"
+        row(sizeTitle, sizeLine, "cache", "size", "limit", "storage", "space") {
+            ChoiceRow(
+                icon = Icons.Rounded.Storage,
+                title = sizeTitle,
+                subtitle = sizeLine,
+                options = MediaCache.choices.map { cacheSizeLabel(it) },
+                selectedIndex = MediaCache.choices.indexOf(MediaCache.limitMb).coerceAtLeast(0),
+            ) { MediaCache.setLimit(MediaCache.choices[it]) }
+        }
+        val clearTitle = "Clear cache"
+        val clearLine = when {
+            clearing -> "Clearing…"
+            else -> MediaCache.used?.let { "${fileSize(it)} in use" } ?: "Counting what is here…"
+        }
+        row(clearTitle, clearLine, "clear", "empty", "space", "storage") {
+            SettingsRow(
+                icon = Icons.Rounded.Delete,
+                title = clearTitle,
+                subtitle = clearLine,
+                enabled = !clearing,
+                showChevron = false,
+                onClick = {
+                    if (!clearing) {
+                        clearing = true
+                        scope.launch {
+                            withContext(Dispatchers.IO) { MediaCache.clear() }
+                            clearing = false
+                            reload++
+                        }
+                    }
+                },
+            )
+        }
+        val checkTitle = "Count again"
+        row(checkTitle, "cache", "measure", "size") {
+            SettingsRow(
+                icon = Icons.Rounded.Storage,
+                title = checkTitle,
+                showChevron = false,
+                onClick = { measureLater() },
+            )
+        }
+    }
+}
+
+/** "500 MB", "2 GB", "No limit". */
+private fun cacheSizeLabel(mb: Int): String = when {
+    mb <= 0 -> "No limit"
+    mb >= 1024 -> "${mb / 1024} GB"
+    else -> "$mb MB"
+}
+
+/**
+ * Settings › Wellbeing: watch time today, the past seven days, a daily limit and a break
+ * reminder. The same shape as Flow's Wellbeing page.
+ */
+@Composable
+private fun WellbeingBody(search: SettingsSearch) {
+    SearchableSettingsGroup(search, header = stringResource(R.string.settings_wellbeing)) {
+        val todayTitle = "Watched today"
+        val todayLine = Wellbeing.label(Wellbeing.today)
+        row(todayTitle, todayLine, "watch", "time", "today", "wellbeing") {
+            SettingsRow(icon = SfIcons.Clock, title = todayTitle, subtitle = todayLine, showChevron = false)
+        }
+        row("Last 7 days", "Your watch time each day", "week", "chart", "time") {
+            WeekChart()
+        }
+        val limitTitle = "Daily limit"
+        val limitLine = if (Wellbeing.limitMinutes == 0) "Off"
+        else "Playback pauses after ${Wellbeing.limit(Wellbeing.limitMinutes)}"
+        row(limitTitle, limitLine, "limit", "screen", "time") {
+            ChoiceRow(
+                icon = SfIcons.Clock,
+                title = limitTitle,
+                subtitle = limitLine,
+                options = Wellbeing.limitChoices.map { if (it == 0) "Off" else Wellbeing.limit(it) },
+                selectedIndex = Wellbeing.limitChoices.indexOf(Wellbeing.limitMinutes).coerceAtLeast(0),
+            ) { Wellbeing.setLimit(Wellbeing.limitChoices[it]) }
+        }
+        val breakTitle = "Break reminder"
+        val breakLine = if (Wellbeing.breakMinutes == 0) "Off"
+        else "A reminder after ${Wellbeing.breakMinutes} minutes without a break"
+        row(breakTitle, breakLine, "break", "rest", "reminder") {
+            ChoiceRow(
+                icon = SfIcons.Clock,
+                title = breakTitle,
+                subtitle = breakLine,
+                options = Wellbeing.breakChoices.map { if (it == 0) "Off" else "$it min" },
+                selectedIndex = Wellbeing.breakChoices.indexOf(Wellbeing.breakMinutes).coerceAtLeast(0),
+            ) { Wellbeing.setBreak(Wellbeing.breakChoices[it]) }
+        }
+        val resetTitle = "Clear watch time"
+        val resetLine = "Forgets every recorded day"
+        row(resetTitle, resetLine, "clear", "reset", "delete") {
+            SettingsRow(
+                icon = Icons.Rounded.Delete,
+                title = resetTitle,
+                subtitle = resetLine,
+                showChevron = false,
+                onClick = { Wellbeing.reset() },
+            )
+        }
+    }
+}
+
+/** A bar for each of the last seven days, the tallest a full bar. */
+@Composable
+private fun WeekChart() {
+    val c = MaterialTheme.colorScheme
+    val week = Wellbeing.week
+    val labels = Wellbeing.weekLabels()
+    val most = (week.maxOrNull() ?: 0L).coerceAtLeast(1L)
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = ROW_INSET, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        week.forEachIndexed { index, seconds ->
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height((10 + 64f * seconds / most).dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(c.primary.copy(alpha = if (seconds > 0) 0.85f else 0.15f)),
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    labels[index],
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/** "30 min", "1 h", "3 h", for the daily limit. */
+private fun Wellbeing.limit(minutes: Int): String =
+    if (minutes < 60) "$minutes min" else "${minutes / 60} h"
 
 @Composable
 private fun AboutBody(player: PlayerState, search: SettingsSearch) {

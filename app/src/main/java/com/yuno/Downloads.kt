@@ -114,6 +114,9 @@ object VideoDownloads {
     /** The last result: the saved file's name, or what went wrong. */
     var message by mutableStateOf<String?>(null)
         private set
+    /** Bytes done and total of the transfer running now, for the size line. */
+    var transferred by mutableStateOf<Pair<Long, Long>?>(null)
+        private set
 
     val busy: Boolean get() = job?.isActive == true
 
@@ -141,11 +144,14 @@ object VideoDownloads {
         message = null
         cancelled = false
         progress = 0f
+        transferred = null
         status = "Starting…"
         job = scope.launch {
             val result = runCatching { save(app, id, title, option) { p, s -> progress = p; status = s } }
             progress = null
             status = null
+            transferred = null
+            result.getOrNull()?.let { name -> DownloadArt.save(app, name, id) }
             message = result.fold(
                 onSuccess = { "Saved $it" },
                 onFailure = {
@@ -184,7 +190,10 @@ object VideoDownloads {
                 val track = sound ?: error("no sound track")
                 val ext = extension(track.format)
                 val file = File(dir, "sound.$ext")
-                download(track.content, file) { f -> step(f * 0.9f, "Downloading sound…") }
+                download(track.content, file) { f, done, total ->
+                    transferred = done to total
+                    step(f * 0.9f, "Downloading sound…")
+                }
                 step(0.97f, "Saving…")
                 return publish(context, file, fileName(title, ext), if (ext == "m4a") "audio/mp4" else "audio/webm")
             }
@@ -193,15 +202,24 @@ object VideoDownloads {
                 // YouTube already gives this height with sound: save it as it comes.
                 val ext = extension(video.format)
                 val file = File(dir, "video.$ext")
-                download(video.content, file) { f -> step(f * 0.9f, "Downloading…") }
+                download(video.content, file) { f, done, total ->
+                    transferred = done to total
+                    step(f * 0.9f, "Downloading…")
+                }
                 step(0.97f, "Saving…")
                 return publish(context, file, fileName(title, ext), if (ext == "webm") "video/webm" else "video/mp4")
             }
             val track = sound ?: error("no sound track to join")
             val videoFile = File(dir, "video.in")
             val soundFile = File(dir, "sound.in")
-            download(video.content, videoFile) { f -> step(f * 0.5f, "Downloading video…") }
-            download(track.content, soundFile) { f -> step(0.5f + f * 0.2f, "Downloading sound…") }
+            download(video.content, videoFile) { f, done, total ->
+                transferred = done to total
+                step(f * 0.5f, "Downloading video…")
+            }
+            download(track.content, soundFile) { f, done, total ->
+                transferred = done to total
+                step(0.5f + f * 0.2f, "Downloading sound…")
+            }
             val joined = File(dir, "joined.mp4")
             Mp4Join.join(videoFile, soundFile, joined) { f -> step(0.7f + f * 0.25f, "Joining sound and video…") }
             step(0.97f, "Saving…")
@@ -239,7 +257,7 @@ object VideoDownloads {
      * same time: YouTube slows one connection down, so the split is much faster (Flow does
      * the same). A small file, or one whose size the server hides, comes down on one.
      */
-    private fun download(url: String, target: File, onFraction: (Float) -> Unit) {
+    private fun download(url: String, target: File, onFraction: (Float, Long, Long) -> Unit) {
         if (cancelled) throw DownloadCancelled()
         val length = remoteLength(url) ?: 0L
         if (length < PARALLEL_MIN) {
@@ -259,10 +277,11 @@ object VideoDownloads {
                 val end = if (i == PARTS - 1) length - 1 else start + partSize - 1
                 Thread {
                     try {
-                        fetch(url, start..end, file) { f ->
+                        fetch(url, start..end, file) { _, done, _ ->
                             synchronized(lock) {
-                                got[i] = (f * (end - start + 1)).toLong()
-                                onFraction((got.sum() / length.toFloat()).coerceIn(0f, 1f))
+                                got[i] = done
+                                val sum = got.sum()
+                                onFraction((sum / length.toFloat()).coerceIn(0f, 1f), sum, length)
                             }
                         }
                     } catch (t: Throwable) {
@@ -306,7 +325,7 @@ object VideoDownloads {
     }
 
     /** One connection: the whole file, or the bytes in [range]. */
-    private fun fetch(url: String, range: LongRange?, target: File, onFraction: (Float) -> Unit) {
+    private fun fetch(url: String, range: LongRange?, target: File, onFraction: (Float, Long, Long) -> Unit) {
         if (cancelled) throw DownloadCancelled()
         val builder = Request.Builder().url(url).header("User-Agent", Net.USER_AGENT)
         if (range != null) builder.header("Range", "bytes=${range.first}-${range.last}")
@@ -334,7 +353,7 @@ object VideoDownloads {
                                 val percent = (done * 100 / total).toInt().coerceIn(0, 100)
                                 if (percent != lastPercent) {
                                     lastPercent = percent
-                                    onFraction(percent / 100f)
+                                    onFraction(percent / 100f, done, total)
                                 }
                             }
                         }
@@ -512,6 +531,49 @@ internal object Mp4Join {
     }
 }
 
+/**
+ * The picture of each saved file, kept in the app's own folder as `<name>.jpg`. The Downloads
+ * page shows it, so a saved list is readable without the network.
+ */
+internal object DownloadArt {
+    private fun dir(context: Context): File = File(context.filesDir, "download_art").apply { mkdirs() }
+
+    /** The picture's file name: the video file's name without its extension, made safe. */
+    private fun key(name: String): String =
+        name.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9 _.-]"), "_")
+
+    /** Where the picture of [name] is, or would be. */
+    fun file(context: Context, name: String): File = File(dir(context), key(name) + ".jpg")
+
+    /** Fetches the video's picture from YouTube and keeps it. Blocking: call from IO. */
+    fun save(context: Context, name: String, id: String) {
+        runCatching {
+            val request = Request.Builder()
+                .url("https://i.ytimg.com/vi/$id/mqdefault.jpg")
+                .header("User-Agent", Net.USER_AGENT)
+                .build()
+            Net.client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return
+                val body = response.body ?: return
+                val target = file(context, name)
+                target.outputStream().use { out -> body.byteStream().use { it.copyTo(out) } }
+            }
+        }
+    }
+
+    fun delete(context: Context, name: String) {
+        runCatching { file(context, name).delete() }
+    }
+}
+
+/** Bytes as people read them: "850 KB", "12.3 MB", "1.20 GB". */
+internal fun fileSize(bytes: Long): String = when {
+    bytes <= 0 -> "0 KB"
+    bytes < 1024 * 1024 -> "${bytes / 1024} KB"
+    bytes < 1024L * 1024 * 1024 -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024))
+    else -> String.format(java.util.Locale.US, "%.2f GB", bytes / (1024.0 * 1024 * 1024))
+}
+
 /** The download choices for the open video: every height, then the sound alone. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -563,6 +625,13 @@ fun DownloadSheet(state: PlayerState, onDismiss: () -> Unit) {
                     Text(status ?: "Downloading…", color = c.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(8.dp))
                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth(), color = c.primary)
+                    VideoDownloads.transferred?.let { (done, total) ->
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "${fileSize(done)} of ${fileSize(total)}",
+                            color = c.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                        )
+                    }
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "Cancel",
