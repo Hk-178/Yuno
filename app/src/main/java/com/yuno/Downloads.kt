@@ -73,6 +73,7 @@ import org.schabi.newpipe.extractor.stream.VideoStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
 
 /** The user pressed Cancel. Cleaned up like any other failure, with its own message. */
 internal class DownloadCancelled : java.io.IOException("cancelled")
@@ -95,8 +96,12 @@ data class DownloadOption(val title: String, val detail: String, val height: Int
 object VideoDownloads {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
-    /** The request in flight, so [cancel] can stop it at once. */
-    @Volatile private var call: okhttp3.Call? = null
+    /** Every request in flight, so [cancel] can stop all of them at once. */
+    private val calls: MutableSet<okhttp3.Call> = java.util.Collections.synchronizedSet(mutableSetOf())
+    /** Connections used for one file. YouTube gives one connection only a part of the speed. */
+    private const val PARTS = 4
+    /** A file under this size comes down on one connection; a split would not pay off. */
+    private const val PARALLEL_MIN = 3L * 1024 * 1024
     /** Set by [cancel]; every step of the download checks it. */
     @Volatile private var cancelled = false
 
@@ -148,7 +153,6 @@ object VideoDownloads {
                     else "Download failed: ${it.message ?: "unknown error"}"
                 },
             )
-            call = null
         }
     }
 
@@ -157,7 +161,7 @@ object VideoDownloads {
         if (!busy) return
         cancelled = true
         status = "Cancelling…"
-        call?.cancel()
+        calls.toList().forEach { it.cancel() }
     }
 
     private fun save(
@@ -230,19 +234,94 @@ object VideoDownloads {
             )
             .firstOrNull()
 
+    /**
+     * Saves [url] into [target]. A big file is cut into [PARTS] ranges that come down at the
+     * same time: YouTube slows one connection down, so the split is much faster (Flow does
+     * the same). A small file, or one whose size the server hides, comes down on one.
+     */
     private fun download(url: String, target: File, onFraction: (Float) -> Unit) {
         if (cancelled) throw DownloadCancelled()
-        val request = Request.Builder().url(url).header("User-Agent", Net.USER_AGENT).build()
+        val length = remoteLength(url) ?: 0L
+        if (length < PARALLEL_MIN) {
+            fetch(url, null, target, onFraction)
+            return
+        }
+        val partSize = length / PARTS
+        val dir = File(target.parentFile, target.name + ".parts").apply { mkdirs() }
+        try {
+            val files = (0 until PARTS).map { File(dir, "part$it") }
+            val got = LongArray(PARTS)
+            val lock = Any()
+            val all = CountDownLatch(PARTS)
+            var failure: Throwable? = null
+            files.forEachIndexed { i, file ->
+                val start = i * partSize
+                val end = if (i == PARTS - 1) length - 1 else start + partSize - 1
+                Thread {
+                    try {
+                        fetch(url, start..end, file) { f ->
+                            synchronized(lock) {
+                                got[i] = (f * (end - start + 1)).toLong()
+                                onFraction((got.sum() / length.toFloat()).coerceIn(0f, 1f))
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        synchronized(lock) { if (failure == null) failure = t }
+                    } finally {
+                        all.countDown()
+                    }
+                }.start()
+            }
+            all.await()
+            failure?.let { throw it }
+            target.outputStream().use { out ->
+                files.forEach { file -> file.inputStream().use { it.copyTo(out) } }
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /** Total size in bytes, read from a one-byte range request; null when the server hides it. */
+    private fun remoteLength(url: String): Long? {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", Net.USER_AGENT)
+            .header("Range", "bytes=0-0")
+            .build()
         val http = Net.client.newCall(request)
-        call = http
+        calls += http
+        try {
+            http.execute().use { response ->
+                if (response.code != 206) return null
+                val header = response.header("Content-Range") ?: return null
+                return header.substringAfter('/', "").trim().toLongOrNull()
+            }
+        } catch (e: java.io.IOException) {
+            if (cancelled) throw DownloadCancelled()
+            return null
+        } finally {
+            calls -= http
+        }
+    }
+
+    /** One connection: the whole file, or the bytes in [range]. */
+    private fun fetch(url: String, range: LongRange?, target: File, onFraction: (Float) -> Unit) {
+        if (cancelled) throw DownloadCancelled()
+        val builder = Request.Builder().url(url).header("User-Agent", Net.USER_AGENT)
+        if (range != null) builder.header("Range", "bytes=${range.first}-${range.last}")
+        val http = Net.client.newCall(builder.build())
+        calls += http
         try {
             http.execute().use { response ->
                 if (!response.isSuccessful) error("HTTP ${response.code}")
+                // A range the server ignores would write the whole file, so refuse it.
+                if (range != null && response.code != 206) error("the server did not send part of the file")
                 val body = response.body ?: error("empty answer")
-                val total = body.contentLength()
+                val total = range?.let { it.last - it.first + 1 } ?: body.contentLength()
                 body.byteStream().use { input ->
                     target.outputStream().use { output ->
-                        val buffer = ByteArray(64 * 1024)
+                        val buffer = ByteArray(128 * 1024)
                         var done = 0L
                         var lastPercent = -1
                         while (true) {
@@ -266,7 +345,7 @@ object VideoDownloads {
             if (cancelled) throw DownloadCancelled()
             throw e
         } finally {
-            if (call === http) call = null
+            calls -= http
         }
     }
 

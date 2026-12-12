@@ -143,8 +143,12 @@ fun DownloadsScreen(contentPadding: PaddingValues) {
         if (VideoDownloads.message != null && !VideoDownloads.busy) reload++
     }
 
-    LazyColumn(contentPadding = contentPadding.withTop(pageContentTop())) {
-        item(key = "title") { LargePageTitle("Downloads", fontSize = LargePageTitleCompactFontSize) }
+    // A pushed page has the back button in the bar above it, so the title starts under
+    // the bar (as the Settings pages do) instead of on the bar's row.
+    LazyColumn(contentPadding = contentPadding.withTop(topBarHeight() + TopBarContentGap)) {
+        item(key = "title") {
+            LargePageTitle("Downloads", fontSize = LargePageTitleCompactFontSize, barAligned = false)
+        }
 
         val progress = VideoDownloads.progress
         if (progress != null) {
