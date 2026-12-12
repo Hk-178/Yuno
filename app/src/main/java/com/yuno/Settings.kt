@@ -60,6 +60,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -633,36 +635,67 @@ private fun WellbeingBody(search: SettingsSearch) {
     }
 }
 
-/** A bar for each of the last seven days, the tallest a full bar. */
+/**
+ * A bar for each of the last seven days. Three lines mark the height, and every line is the
+ * same amount of time for all days, so equal time always draws the same height.
+ */
 @Composable
 private fun WeekChart() {
     val c = MaterialTheme.colorScheme
     val week = Wellbeing.week
     val labels = Wellbeing.weekLabels()
-    val most = (week.maxOrNull() ?: 0L).coerceAtLeast(1L)
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = ROW_INSET, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        week.forEachIndexed { index, seconds ->
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height((10 + 64f * seconds / most).dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(c.primary.copy(alpha = if (seconds > 0) 0.85f else 0.15f)),
-                )
-                Spacer(Modifier.height(6.dp))
+    val step = Wellbeing.chartStep().coerceAtLeast(60L)
+    // A day at three lines and above fills the chart.
+    val chartHeight = 72.dp
+    val perSecond = chartHeight.value / (step * 3).toFloat()
+    Column(Modifier.fillMaxWidth().padding(horizontal = ROW_INSET, vertical = 12.dp)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(chartHeight)
+                .drawBehind {
+                    val line = 1.dp.toPx()
+                    for (i in 1..3) {
+                        val y = size.height - size.height * i / 3f
+                        drawLine(c.outlineVariant.copy(alpha = 0.45f), Offset(0f, y), Offset(size.width, y), line)
+                    }
+                },
+        ) {
+            Row(
+                modifier = Modifier.matchParentSize(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                week.forEach { seconds ->
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height((seconds * perSecond).coerceAtLeast(2f).dp)
+                            .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                            .background(c.primary.copy(alpha = if (seconds > 0) 0.85f else 0.15f)),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            labels.forEach { label ->
                 Text(
-                    labels[index],
+                    label,
                     style = MaterialTheme.typography.labelSmall,
                     color = c.onSurfaceVariant,
                     maxLines = 1,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f),
                 )
             }
         }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Each line is ${Wellbeing.stepLabel(step)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = c.onSurfaceVariant,
+        )
     }
 }
 

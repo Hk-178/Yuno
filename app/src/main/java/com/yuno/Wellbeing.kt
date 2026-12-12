@@ -12,8 +12,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.LocalDate
+import java.time.format.TextStyle
 import java.util.Locale
 
 /**
@@ -32,7 +32,6 @@ object Wellbeing {
     private const val KEY_BREAK = "break_minutes"
     private const val KEY_DAY = "day"
     private const val KEY_SECONDS = "seconds"
-    private const val DAY_MS = 86_400_000L
 
     private var prefs: android.content.SharedPreferences? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -120,12 +119,30 @@ object Wellbeing {
 
     /** The short weekday of each day in [week], oldest first; the last is "Today". */
     fun weekLabels(): List<String> {
-        val format = SimpleDateFormat("EEE", Locale.getDefault())
-        val day = epochDay()
+        val today = LocalDate.now()
         return (6 downTo 0).map { back ->
-            if (back == 0) "Today" else format.format(Date((day - back) * DAY_MS))
+            if (back == 0) "Today" else today.minusDays(back.toLong()).dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())
         }
     }
+
+    /**
+     * Seconds that one line of the seven-day chart stands for. The same line height is used
+     * for every day, so two days of equal time always draw the same height. The smallest
+     * line that keeps the tallest day within three lines wins: a light day stays short
+     * instead of filling the chart.
+     */
+    fun chartStep(): Long {
+        val peak = week.maxOrNull() ?: 0L
+        return CHART_STEPS.firstOrNull { it * 3 >= peak } ?: CHART_STEPS.last()
+    }
+
+    /** "15 min", "1 h", for one line of the chart. */
+    fun stepLabel(seconds: Long): String {
+        val minutes = seconds / 60
+        return if (minutes < 60) "$minutes min" else "${minutes / 60} h"
+    }
+
+    private val CHART_STEPS = listOf(5, 10, 15, 30, 60, 120, 180, 240, 360, 480, 720, 1440).map { it * 60L }
 
     private suspend fun count() {
         var ticks = 0
@@ -175,5 +192,6 @@ object Wellbeing {
         }
     }
 
-    private fun epochDay(): Long = System.currentTimeMillis() / DAY_MS
+    /** Days since 1970 in this phone's time zone, so a day starts at local midnight. */
+    private fun epochDay(): Long = LocalDate.now().toEpochDay()
 }

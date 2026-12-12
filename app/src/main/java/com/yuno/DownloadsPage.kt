@@ -7,7 +7,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,12 +31,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,10 +46,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -58,6 +66,8 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** A file Yuno saved: its name, where it is, and how big it is. */
 @Immutable
@@ -162,7 +172,6 @@ fun DownloadsScreen(contentPadding: PaddingValues) {
     val c = MaterialTheme.colorScheme
     var files by remember { mutableStateOf<List<SavedDownload>?>(null) }
     var reload by remember { mutableStateOf(0) }
-    var confirm by remember { mutableStateOf<SavedDownload?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(reload, VideoDownloads.busy) {
@@ -224,7 +233,7 @@ fun DownloadsScreen(contentPadding: PaddingValues) {
 
         item(key = "note") {
             Text(
-                "Saved in this phone's Downloads/Yuno folder. Tap a file to play it.",
+                "Saved in this phone's Downloads/Yuno folder. Tap a file to play it. Swipe it left or right to delete it.",
                 color = c.onSurfaceVariant, fontSize = 12.sp,
                 modifier = Modifier.padding(start = PageGutter, end = PageGutter, top = 8.dp, bottom = 6.dp),
             )
@@ -250,80 +259,95 @@ fun DownloadsScreen(contentPadding: PaddingValues) {
                 SavedDownloadRow(
                     file,
                     onOpen = { runCatching { SavedDownloads.open(context, file) } },
-                    onDelete = { confirm = file },
+                    onDelete = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { SavedDownloads.delete(context, file) }
+                            reload++
+                        }
+                    },
                 )
             }
         }
         item(key = "bottom") { Spacer(Modifier.height(24.dp)) }
     }
-
-    confirm?.let { file ->
-        AlertDialog(
-            onDismissRequest = { confirm = null },
-            title = { Text("Delete this file?") },
-            text = { Text("${file.name} is removed from this phone. It cannot be brought back.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirm = null
-                    scope.launch {
-                        withContext(Dispatchers.IO) { SavedDownloads.delete(context, file) }
-                        reload++
-                    }
-                }) { Text("Delete") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirm = null }) { Text("Keep") }
-            },
-        )
-    }
 }
+
+/**
+ * One saved file. A sideways swipe moves the row; past [SWIPE_DELETE_DP] the file is deleted,
+ * less than that and the row springs back. There is no Delete button.
+ */
+private val SWIPE_DELETE_DP = 88.dp
 
 @Composable
 private fun SavedDownloadRow(file: SavedDownload, onOpen: () -> Unit, onDelete: () -> Unit) {
     val c = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .pressable(enabled = file.uri.isNotEmpty(), onClick = onOpen)
-            .padding(horizontal = PageGutter, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val art = file.art
-        if (art != null) {
-            AsyncImage(
-                model = File(art),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(width = 72.dp, height = 42.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(c.surfaceContainerHigh),
-            )
-        } else {
-            Box(Modifier.size(44.dp).clip(CircleShape).background(c.surfaceContainerHigh), contentAlignment = Alignment.Center) {
-                Icon(YunoIcons.Download, contentDescription = null, tint = c.onSurface, modifier = Modifier.size(20.dp))
-            }
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(file.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(
-                fileSize(file.size) + " · " + SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(file.addedAt * 1000)),
-                color = c.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium,
-            )
-        }
+    val scope = rememberCoroutineScope()
+    val offset = remember { Animatable(0f) }
+    val distance = with(LocalDensity.current) { SWIPE_DELETE_DP.toPx() }
+    val page = c.background
+    Box(Modifier.fillMaxWidth().clipToBounds()) {
         Box(
-            Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .pressable(onClick = onDelete),
-            contentAlignment = Alignment.Center,
+            Modifier.matchParentSize().background(c.errorContainer),
+            contentAlignment = Alignment.CenterEnd,
         ) {
-            Icon(Icons.Rounded.Delete, contentDescription = "Delete ${file.name}", tint = c.onSurfaceVariant, modifier = Modifier.size(20.dp))
+            Icon(
+                Icons.Rounded.Delete,
+                contentDescription = null,
+                tint = c.onErrorContainer,
+                modifier = Modifier.padding(end = PageGutter).size(22.dp),
+            )
         }
-        if (file.uri.isNotEmpty()) {
-            Spacer(Modifier.width(4.dp))
-            Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = c.primary, modifier = Modifier.size(24.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(offset.value.roundToInt(), 0) }
+                // Covers the red hint behind, so only the moved side of the row shows it.
+                .drawBehind { if (offset.value != 0f) drawRect(page) }
+                .pointerInput(file.uri.ifEmpty { file.name }) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = {
+                            if (abs(offset.value) >= distance) {
+                                onDelete()
+                            } else {
+                                scope.launch { offset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                            }
+                        },
+                        onDragCancel = { scope.launch { offset.animateTo(0f) } },
+                        onHorizontalDrag = { _, drag -> scope.launch { offset.snapTo(offset.value + drag) } },
+                    )
+                }
+                .pressable(enabled = file.uri.isNotEmpty(), onClick = onOpen)
+                .padding(horizontal = PageGutter, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val art = file.art
+            if (art != null) {
+                AsyncImage(
+                    model = File(art),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(width = 72.dp, height = 42.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(c.surfaceContainerHigh),
+                )
+            } else {
+                Box(Modifier.size(44.dp).clip(CircleShape).background(c.surfaceContainerHigh), contentAlignment = Alignment.Center) {
+                    Icon(YunoIcons.Download, contentDescription = null, tint = c.onSurface, modifier = Modifier.size(20.dp))
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(file.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    fileSize(file.size) + " · " + SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(file.addedAt * 1000)),
+                    color = c.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                )
+            }
+            if (file.uri.isNotEmpty()) {
+                Spacer(Modifier.width(4.dp))
+                Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = c.primary, modifier = Modifier.size(24.dp))
+            }
         }
     }
 }
