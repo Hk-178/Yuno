@@ -594,7 +594,7 @@ private fun WellbeingBody(search: SettingsSearch) {
         row(todayTitle, todayLine, "watch", "time", "today", "wellbeing") {
             SettingsRow(icon = SfIcons.Clock, title = todayTitle, subtitle = todayLine, showChevron = false)
         }
-        row("Last 7 days", "Your watch time each day", "week", "chart", "time") {
+        row("This week", "Sunday to Saturday", "week", "chart", "time") {
             WeekChart()
         }
         val limitTitle = "Daily limit"
@@ -636,14 +636,16 @@ private fun WellbeingBody(search: SettingsSearch) {
 }
 
 /**
- * A bar for each of the last seven days. Three lines mark the height, and every line is the
- * same amount of time for all days, so equal time always draws the same height.
+ * A bar for each day of this week, Sunday first. Three lines mark the height, and every line
+ * is the same amount of time for all days, so equal time always draws the same height.
+ * Today's bar is the bright one.
  */
 @Composable
 private fun WeekChart() {
     val c = MaterialTheme.colorScheme
     val week = Wellbeing.week
     val labels = Wellbeing.weekLabels()
+    val slot = Wellbeing.todaySlot()
     val step = Wellbeing.chartStep().coerceAtLeast(60L)
     // A day at three lines and above fills the chart.
     val chartHeight = 72.dp
@@ -666,24 +668,32 @@ private fun WeekChart() {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
-                week.forEach { seconds ->
+                week.forEachIndexed { index, seconds ->
                     Box(
                         Modifier
                             .weight(1f)
                             .height((seconds * perSecond).coerceAtLeast(2f).dp)
                             .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
-                            .background(c.primary.copy(alpha = if (seconds > 0) 0.85f else 0.15f)),
+                            .background(
+                                c.primary.copy(
+                                    alpha = when {
+                                        index == slot -> 0.9f
+                                        seconds > 0 -> 0.45f
+                                        else -> 0.15f
+                                    },
+                                ),
+                            ),
                     )
                 }
             }
         }
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            labels.forEach { label ->
+            labels.forEachIndexed { index, label ->
                 Text(
                     label,
                     style = MaterialTheme.typography.labelSmall,
-                    color = c.onSurfaceVariant,
+                    color = if (index == slot) c.onBackground else c.onSurfaceVariant,
                     maxLines = 1,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.weight(1f),

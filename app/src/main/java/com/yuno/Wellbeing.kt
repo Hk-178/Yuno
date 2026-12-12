@@ -17,9 +17,10 @@ import java.time.format.TextStyle
 import java.util.Locale
 
 /**
- * Watch time (Settings › Wellbeing): how long videos played today and on each of the past
- * six days, a daily limit that pauses playback, and a reminder to take a break after a long
- * sitting. Everything stays on the phone.
+ * Watch time (Settings › Wellbeing): how long videos played today and on each earlier day of
+ * this week, a daily limit that pauses playback, and a reminder to take a break after a long
+ * sitting. The week starts on Sunday, and last week's numbers are dropped. Everything stays
+ * on the phone.
  */
 object Wellbeing {
     /** Daily limits offered, in minutes. 0 is off. */
@@ -48,7 +49,10 @@ object Wellbeing {
     /** Seconds watched today. */
     var today by mutableLongStateOf(0L)
         private set
-    /** Seconds watched on each of the last seven days, oldest first; the last one is today. */
+    /**
+     * Seconds watched on each day of this week, Sunday first and Saturday last. A day that has
+     * not come yet is 0.
+     */
     var week by mutableStateOf(List(7) { 0L })
         private set
     /** True when today's time is past [limitMinutes]; the app pauses and clears it. */
@@ -117,13 +121,16 @@ object Wellbeing {
         }
     }
 
-    /** The short weekday of each day in [week], oldest first; the last is "Today". */
+    /** The short weekday of each day in [week]: Sunday first, Saturday last. */
     fun weekLabels(): List<String> {
-        val today = LocalDate.now()
-        return (6 downTo 0).map { back ->
-            if (back == 0) "Today" else today.minusDays(back.toLong()).dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())
+        val sunday = LocalDate.now().minusDays(todaySlot().toLong())
+        return (0..6).map { ahead ->
+            sunday.plusDays(ahead.toLong()).dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())
         }
     }
+
+    /** Where today sits in [week]: 0 is Sunday, 6 is Saturday. */
+    fun todaySlot(): Int = LocalDate.now().dayOfWeek.value % 7
 
     /**
      * Seconds that one line of the seven-day chart stands for. The same line height is used
@@ -154,10 +161,11 @@ object Wellbeing {
     }
 
     private fun tick() {
-        if (prefs?.getLong(KEY_DAY, epochDay()) != epochDay()) loadToday()
+        rollOver()
         today += 1
         sitting += 1
-        week = week.drop(1) + today
+        // Only today's bar moves. The other days keep the time they already had.
+        week = week.toMutableList().also { it[todaySlot()] = today }
         val day = epochDay()
         if (limitMinutes > 0 && today >= limitMinutes * 60L && limitShownDay != day) {
             limitShownDay = day
@@ -176,19 +184,49 @@ object Wellbeing {
             .putLong(KEY_DAY, day)
             .putLong(KEY_SECONDS, today)
             .putLong("d$day", today)
-        // Eight days are enough for the seven-day chart.
+        // Only this week's days are kept: the chart has no room for more, and a new week starts
+        // empty on Sunday.
+        val sunday = day - todaySlot()
         p.all.keys
-            .filter { it.length > 1 && it[0] == 'd' && (it.drop(1).toLongOrNull() ?: day) < day - 7 }
+            .filter { it.length > 1 && it[0] == 'd' && (it.drop(1).toLongOrNull() ?: day) < sunday }
             .forEach { edit.remove(it) }
         edit.apply()
+    }
+
+    /**
+     * A new day began while a video played. The old day keeps its own number, and today starts
+     * at zero.
+     */
+    private fun rollOver() {
+        val p = prefs ?: return
+        val day = epochDay()
+        val stored = p.getLong(KEY_DAY, day)
+        if (stored == day) return
+        val edit = p.edit().putLong(KEY_DAY, day).putLong(KEY_SECONDS, 0)
+        if (stored > 0) edit.putLong("d$stored", today)
+        edit.apply()
+        today = 0
+        loadWeek(day)
     }
 
     private fun loadToday() {
         val p = prefs ?: return
         val day = epochDay()
         today = if (p.getLong(KEY_DAY, day) == day) p.getLong(KEY_SECONDS, 0) else 0
-        week = (6 downTo 0).map { back ->
-            if (back == 0) today else p.getLong("d" + (day - back), 0L)
+        loadWeek(day)
+    }
+
+    /** Reads Sunday … Saturday of the week that holds [day] into [week]. */
+    private fun loadWeek(day: Long) {
+        val p = prefs ?: return
+        val slot = todaySlot()
+        val sunday = day - slot
+        week = (0..6).map { index ->
+            when {
+                index == slot -> today
+                index > slot -> 0L
+                else -> p.getLong("d" + (sunday + index), 0L)
+            }
         }
     }
 
