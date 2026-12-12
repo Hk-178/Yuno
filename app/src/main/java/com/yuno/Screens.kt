@@ -366,6 +366,7 @@ fun LibraryScreen(
     onSearch: () -> Unit,
     onSignIn: () -> Unit,
     onAccount: () -> Unit,
+    onDownloads: () -> Unit,
     scrollToTop: Int = 0,
     pullState: BarPullRefreshState? = null,
 ) {
@@ -385,6 +386,7 @@ fun LibraryScreen(
             contentPadding = contentPadding.withTop(pageContentTop()),
         ) {
             item(key = "page-title") { LargePageTitle("Library", fontSize = LargePageTitleCompactFontSize) }
+            item(key = "downloads") { DownloadsEntry(onDownloads) }
             item(key = "historyTitle") { SectionTitle("History") }
             item(key = "history") {
                 val history = if (signedIn) lib.history.videos else localHistory

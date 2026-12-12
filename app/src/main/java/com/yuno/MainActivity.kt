@@ -621,6 +621,7 @@ fun YunoApp() {
                             onOpenPlaylist = { navigator.push(AppRoute.Playlist(it)) },
                             onSearch = openSearchPage,
                             onSignIn = { signingIn = true }, onAccount = openSettingsPage,
+                            onDownloads = { navigator.push(AppRoute.Downloads) },
                             scrollToTop = scrollToTop[Tab.Library] ?: 0, pullState = libraryPull,
                         )
                     }
@@ -633,6 +634,7 @@ fun YunoApp() {
                         onOpenPlaylist = { navigator.push(AppRoute.Playlist(it)) },
                         onOpenShorts = ::openShorts,
                     )
+                    AppRoute.Downloads -> DownloadsScreen(contentPadding)
                     AppRoute.Settings -> SettingsScreen(
                         player, section = null, query = settingsQuery, onQuery = { settingsQuery = it },
                         onOpenSection = { navigator.push(AppRoute.SettingsSection(it)) },

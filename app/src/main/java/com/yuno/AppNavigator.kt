@@ -15,6 +15,7 @@ sealed interface AppRoute {
     data object Settings : AppRoute
     data class SettingsSection(val page: SettingsPage) : AppRoute
     data object Search : AppRoute
+    data object Downloads : AppRoute
     data class Playlist(val ref: PlaylistRef) : AppRoute
     data class Channel(val url: String) : AppRoute
 }

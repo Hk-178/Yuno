@@ -36,24 +36,50 @@ object HistoryCheck {
         out.appendLine("Video used: $videoId")
         out.appendLine()
 
+        fun say(label: String, answer: JSONObject) {
+            val status = answer.optJSONObject("playabilityStatus")
+            out.appendLine("$label: ${status?.optString("status") ?: "no status"}")
+            status?.optString("reason")?.takeIf { it.isNotBlank() }?.let { out.appendLine("   reason: \"$it\"") }
+        }
+
         // 1. The player answer: this is where the tracking URLs come from.
-        val player = runCatching { InnerTube.post("player", JSONObject().put("videoId", videoId)) }
-        val root = player.getOrNull()
-        if (root == null) {
+        val player = runCatching { InnerTube.post("player", Account.playerBody(videoId)) }
+        val first = player.getOrNull()
+        if (first == null) {
             out.appendLine("1. Player answer: failed — ${player.exceptionOrNull()?.message}")
             out.appendLine("   Without this answer the app can report nothing, so History stays still.")
             return@withContext out.toString()
         }
-        val status = root.optJSONObject("playabilityStatus")
-        out.appendLine("1. Player answer: ${status?.optString("status") ?: "no status"}")
-        status?.optString("reason")?.takeIf { it.isNotBlank() }?.let { out.appendLine("   reason: \"$it\"") }
-        val tracking = root.optJSONObject("playbackTracking")
-        val startUrl = tracking?.optJSONObject("videostatsPlaybackUrl")?.optString("baseUrl")?.ifBlank { null }
-        val watchUrl = tracking?.optJSONObject("videostatsWatchtimeUrl")?.optString("baseUrl")?.ifBlank { null }
+        say("1. Player answer", first)
+
+        var tracking = first.optJSONObject("playbackTracking")
+        var startUrl = tracking?.optJSONObject("videostatsPlaybackUrl")?.optString("baseUrl")?.ifBlank { null }
+        var watchUrl = tracking?.optJSONObject("videostatsWatchtimeUrl")?.optString("baseUrl")?.ifBlank { null }
+
+        // "The page needs to be reloaded." carries no tracking URL. The app then does what the
+        // web page does: refresh the client version and ask again.
+        if (startUrl == null && watchUrl == null) {
+            out.appendLine("   No tracking URL in this answer; refreshing the web client version and asking again.")
+            Account.refreshClientConfig()
+            runCatching { InnerTube.post("player", Account.playerBody(videoId)) }.getOrNull()?.let { second ->
+                say("   Second answer", second)
+                tracking = second.optJSONObject("playbackTracking")
+                startUrl = tracking?.optJSONObject("videostatsPlaybackUrl")?.optString("baseUrl")?.ifBlank { null }
+                watchUrl = tracking?.optJSONObject("videostatsWatchtimeUrl")?.optString("baseUrl")?.ifBlank { null }
+            }
+        }
+
+        // Still nothing: the signed-in WEB player is refused, but another client often answers.
+        if (startUrl == null && watchUrl == null) {
+            val other = runCatching { FallbackStreams.tracking(videoId) }.getOrNull()
+            startUrl = other?.optJSONObject("videostatsPlaybackUrl")?.optString("baseUrl")?.ifBlank { null }
+            watchUrl = other?.optJSONObject("videostatsWatchtimeUrl")?.optString("baseUrl")?.ifBlank { null }
+            if (startUrl != null || watchUrl != null) out.appendLine("   Another client gave the tracking URLs instead.")
+        }
+
         out.appendLine("   tracking URLs: start ${if (startUrl != null) "yes" else "no"}, watch time ${if (watchUrl != null) "yes" else "no"}")
         if (startUrl == null && watchUrl == null) {
-            out.appendLine("   YouTube gave no tracking URL, so no start ping and no watch time go out.")
-            out.appendLine("   A refresh of the web client version and a second try happen on the next play.")
+            out.appendLine("   No client gave a tracking URL for this video, so no start ping and no watch time go out.")
             return@withContext out.toString()
         }
 

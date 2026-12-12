@@ -81,6 +81,19 @@ object FallbackStreams {
     fun clearAll() { synchronized(entries) { entries.clear() } }
 
     /**
+     * The playback tracking URLs from the first client that sends them (watch history).
+     * The signed-in WEB player sometimes answers UNPLAYABLE and carries none; these clients
+     * answer the same video where that one is refused.
+     */
+    fun tracking(videoId: String): JSONObject? {
+        for (client in clients) {
+            val answer = runCatching { ask(client, videoId) }.getOrNull() ?: continue
+            answer.optJSONObject("playbackTracking")?.let { return it }
+        }
+        return null
+    }
+
+    /**
      * Asks each client in turn and keeps the first answer that has a video link. True when
      * one did; false when every client refused too (the caller then reports the bot check).
      */

@@ -74,6 +74,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 
+/** The user pressed Cancel. Cleaned up like any other failure, with its own message. */
+internal class DownloadCancelled : java.io.IOException("cancelled")
+
 /** One entry of the download list: a video height (with sound once joined) or the sound alone. */
 @Immutable
 data class DownloadOption(val title: String, val detail: String, val height: Int?)
@@ -92,6 +95,10 @@ data class DownloadOption(val title: String, val detail: String, val height: Int
 object VideoDownloads {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
+    /** The request in flight, so [cancel] can stop it at once. */
+    @Volatile private var call: okhttp3.Call? = null
+    /** Set by [cancel]; every step of the download checks it. */
+    @Volatile private var cancelled = false
 
     /** 0..1 while a download runs; null when none does. */
     var progress by mutableStateOf<Float?>(null)
@@ -127,6 +134,7 @@ object VideoDownloads {
         if (busy) return
         val app = context.applicationContext
         message = null
+        cancelled = false
         progress = 0f
         status = "Starting…"
         job = scope.launch {
@@ -135,9 +143,21 @@ object VideoDownloads {
             status = null
             message = result.fold(
                 onSuccess = { "Saved $it" },
-                onFailure = { "Download failed: ${it.message ?: "unknown error"}" },
+                onFailure = {
+                    if (cancelled) "Download cancelled"
+                    else "Download failed: ${it.message ?: "unknown error"}"
+                },
             )
+            call = null
         }
+    }
+
+    /** Stops the running download and deletes its part files. */
+    fun cancel() {
+        if (!busy) return
+        cancelled = true
+        status = "Cancelling…"
+        call?.cancel()
     }
 
     private fun save(
@@ -147,16 +167,21 @@ object VideoDownloads {
         option: DownloadOption,
         onProgress: (Float, String) -> Unit,
     ): String {
+        fun step(p: Float, s: String) {
+            if (cancelled) throw DownloadCancelled()
+            onProgress(p, s)
+        }
         val info = BotCheck.retryingBlocking(id) { StreamCache.getOrLoad(id) }
         val dir = File(context.cacheDir, "download").apply { mkdirs() }
         try {
+            step(0f, "Preparing…")
             val sound = pickSound(info)
             if (option.height == null) {
                 val track = sound ?: error("no sound track")
                 val ext = extension(track.format)
                 val file = File(dir, "sound.$ext")
-                download(track.content, file) { f -> onProgress(f * 0.9f, "Downloading sound…") }
-                onProgress(0.97f, "Saving…")
+                download(track.content, file) { f -> step(f * 0.9f, "Downloading sound…") }
+                step(0.97f, "Saving…")
                 return publish(context, file, fileName(title, ext), if (ext == "m4a") "audio/mp4" else "audio/webm")
             }
             val video = pickVideo(info, option.height) ?: error("no ${option.height}p stream")
@@ -164,18 +189,18 @@ object VideoDownloads {
                 // YouTube already gives this height with sound: save it as it comes.
                 val ext = extension(video.format)
                 val file = File(dir, "video.$ext")
-                download(video.content, file) { f -> onProgress(f * 0.9f, "Downloading…") }
-                onProgress(0.97f, "Saving…")
+                download(video.content, file) { f -> step(f * 0.9f, "Downloading…") }
+                step(0.97f, "Saving…")
                 return publish(context, file, fileName(title, ext), if (ext == "webm") "video/webm" else "video/mp4")
             }
             val track = sound ?: error("no sound track to join")
             val videoFile = File(dir, "video.in")
             val soundFile = File(dir, "sound.in")
-            download(video.content, videoFile) { f -> onProgress(f * 0.5f, "Downloading video…") }
-            download(track.content, soundFile) { f -> onProgress(0.5f + f * 0.2f, "Downloading sound…") }
+            download(video.content, videoFile) { f -> step(f * 0.5f, "Downloading video…") }
+            download(track.content, soundFile) { f -> step(0.5f + f * 0.2f, "Downloading sound…") }
             val joined = File(dir, "joined.mp4")
-            Mp4Join.join(videoFile, soundFile, joined) { f -> onProgress(0.7f + f * 0.25f, "Joining sound and video…") }
-            onProgress(0.97f, "Saving…")
+            Mp4Join.join(videoFile, soundFile, joined) { f -> step(0.7f + f * 0.25f, "Joining sound and video…") }
+            step(0.97f, "Saving…")
             return publish(context, joined, fileName(title, "mp4"), "video/mp4")
         } finally {
             dir.deleteRecursively()
@@ -206,31 +231,42 @@ object VideoDownloads {
             .firstOrNull()
 
     private fun download(url: String, target: File, onFraction: (Float) -> Unit) {
+        if (cancelled) throw DownloadCancelled()
         val request = Request.Builder().url(url).header("User-Agent", Net.USER_AGENT).build()
-        Net.client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) error("HTTP ${response.code}")
-            val body = response.body ?: error("empty answer")
-            val total = body.contentLength()
-            body.byteStream().use { input ->
-                target.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var done = 0L
-                    var lastPercent = -1
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        done += read
-                        if (total > 0) {
-                            val percent = (done * 100 / total).toInt().coerceIn(0, 100)
-                            if (percent != lastPercent) {
-                                lastPercent = percent
-                                onFraction(percent / 100f)
+        val http = Net.client.newCall(request)
+        call = http
+        try {
+            http.execute().use { response ->
+                if (!response.isSuccessful) error("HTTP ${response.code}")
+                val body = response.body ?: error("empty answer")
+                val total = body.contentLength()
+                body.byteStream().use { input ->
+                    target.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var done = 0L
+                        var lastPercent = -1
+                        while (true) {
+                            if (cancelled) throw DownloadCancelled()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            done += read
+                            if (total > 0) {
+                                val percent = (done * 100 / total).toInt().coerceIn(0, 100)
+                                if (percent != lastPercent) {
+                                    lastPercent = percent
+                                    onFraction(percent / 100f)
+                                }
                             }
                         }
                     }
                 }
             }
+        } catch (e: java.io.IOException) {
+            if (cancelled) throw DownloadCancelled()
+            throw e
+        } finally {
+            if (call === http) call = null
         }
     }
 
@@ -448,6 +484,15 @@ fun DownloadSheet(state: PlayerState, onDismiss: () -> Unit) {
                     Text(status ?: "Downloading…", color = c.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(8.dp))
                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth(), color = c.primary)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Cancel",
+                        color = c.primary, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .pressable(enabled = status != "Cancelling…") { VideoDownloads.cancel() }
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                    )
                 }
             } else {
                 VideoDownloads.message?.let { text ->

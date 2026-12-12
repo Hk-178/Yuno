@@ -250,6 +250,7 @@ object Account {
 
     /** youtube.com embeds the current web client version; requests with a stale one get odd results. */
     internal fun refreshClientConfig() {
+        signatureTimestamp = null
         runCatching {
             val request = Request.Builder().url("https://www.youtube.com/?hl=en")
                 .header("User-Agent", Net.USER_AGENT)
@@ -277,6 +278,42 @@ object Account {
 
     internal fun clientVersion() = clientVersion
     internal fun visitorData() = visitorData
+
+    /**
+     * The player JavaScript version youtube.com is serving, from the page's own `STS`.
+     * A player request without it can come back UNPLAYABLE, "The page needs to be reloaded."
+     * (a friend's phone, 2026-12-11), and then it carries no tracking URL.
+     */
+    @Volatile private var signatureTimestamp: Int? = null
+
+    internal fun signatureTimestamp(): Int? {
+        signatureTimestamp?.let { return it }
+        runCatching {
+            val request = Request.Builder().url("https://www.youtube.com/watch?v=dQw4w9WgXcQ&hl=en")
+                .header("User-Agent", Net.USER_AGENT)
+                .apply { val cookie = cookieHeader(); if (cookie.isNotEmpty()) header("Cookie", cookie) }
+                .build()
+            Net.client.newCall(request).execute().use { r ->
+                absorbSetCookies(r.headers("Set-Cookie"))
+                val html = r.body?.string().orEmpty()
+                (Regex("\"STS\"\\s*:\\s*(\\d{4,6})").find(html)
+                    ?: Regex("\"signatureTimestamp\"\\s*:\\s*(\\d{4,6})").find(html))
+                    ?.groupValues?.get(1)?.toIntOrNull()?.let { signatureTimestamp = it }
+            }
+        }
+        return signatureTimestamp
+    }
+
+    /** A `player` call's body: the video, plus what the web player sends to get tracking URLs. */
+    internal fun playerBody(videoId: String): JSONObject {
+        val playback = JSONObject().put("html5Preference", "HTML5_PREF_WANTS")
+        signatureTimestamp()?.let { playback.put("signatureTimestamp", it) }
+        return JSONObject()
+            .put("videoId", videoId)
+            .put("contentCheckOk", true)
+            .put("racyCheckOk", true)
+            .put("playbackContext", JSONObject().put("contentPlaybackContext", playback))
+    }
 
     internal fun cookieHeader(): String = synchronized(cookies) { cookies.entries.joinToString("; ") { "${it.key}=${it.value}" } }
 
@@ -1151,19 +1188,25 @@ object InnerTube {
      * Returns the session for [pingWatchtime], or null if YouTube gave no tracking URLs.
      */
     fun startWatch(videoId: String): WatchSession? {
-        var answer = post("player", JSONObject().put("videoId", videoId))
-        var tracking = answer.optJSONObject("playbackTracking")
-        if (tracking?.optJSONObject("videostatsWatchtimeUrl") == null) {
+        fun tracked(t: JSONObject?) = t?.takeIf { it.optJSONObject("videostatsWatchtimeUrl") != null }
+        var answer = post("player", Account.playerBody(videoId))
+        var tracking = tracked(answer.optJSONObject("playbackTracking"))
+        if (tracking == null) {
             // A stale web client version gets a player answer without tracking URLs, and then
             // nothing reaches History (GitHub: one phone syncs, another does not).
             val said = answer.optJSONObject("playabilityStatus")?.optString("status")
             Log.w("Yuno", "history: no tracking URLs for $videoId (player said $said); refreshing the web client version")
             Account.refreshClientConfig()
-            answer = post("player", JSONObject().put("videoId", videoId))
-            tracking = answer.optJSONObject("playbackTracking")
+            answer = post("player", Account.playerBody(videoId))
+            tracking = tracked(answer.optJSONObject("playbackTracking"))
+            // Still nothing: another client often gets the same tracking URLs where WEB is refused.
             if (tracking == null) {
-                Log.w("Yuno", "history: still no tracking URLs for $videoId (player said ${answer.optJSONObject("playabilityStatus")?.optString("status")})")
-                return null
+                Log.w("Yuno", "history: still no tracking URLs for $videoId (player said ${answer.optJSONObject("playabilityStatus")?.optString("status")}); asking another client")
+                tracking = tracked(FallbackStreams.tracking(videoId))
+                if (tracking == null) {
+                    Log.w("Yuno", "history: no client gave tracking URLs for $videoId")
+                    return null
+                }
             }
         }
         val cpn = (1..16).map { CPN_ALPHABET[Random.nextInt(CPN_ALPHABET.length)] }.joinToString("")
