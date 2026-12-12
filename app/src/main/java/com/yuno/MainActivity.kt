@@ -301,11 +301,27 @@ fun YunoApp() {
         Wellbeing.setPlaying(player.isPlaying || shorts.playing)
         onDispose { Wellbeing.setPlaying(false) }
     }
-    LaunchedEffect(Wellbeing.limitReached) {
-        if (!Wellbeing.limitReached) return@LaunchedEffect
-        if (player.isPlaying) player.togglePlay()
-        player.actionMessage = "You have watched ${Wellbeing.label(Wellbeing.today)} today, and that is your limit."
-        Wellbeing.clearLimit()
+    // The daily limit stops playback at once and covers the page with the limit screen
+    // (WatchLimit.kt). The player closes, so the black covers it; Settings stays reachable.
+    LaunchedEffect(Wellbeing.limitHit) {
+        if (!Wellbeing.limitHit) return@LaunchedEffect
+        player.controller?.pause()
+        player.expanded = false
+        showNowPlaying = false
+    }
+    // The countdown runs only on the tabs: a pushed page (Settings) covers the screen, and
+    // the count waits there, so coming back carries on from the same second.
+    var limitLeft by remember { mutableStateOf(LimitWaitSeconds) }
+    val limitShown = Wellbeing.limitHit && shownRoute() == null
+    LaunchedEffect(limitShown) {
+        if (!limitShown) return@LaunchedEffect
+        while (limitLeft > 0) {
+            delay(1_000)
+            limitLeft--
+        }
+    }
+    LaunchedEffect(Wellbeing.limitHit) {
+        if (Wellbeing.limitHit) limitLeft = LimitWaitSeconds
     }
     LaunchedEffect(Wellbeing.breakDue) {
         if (!Wellbeing.breakDue) return@LaunchedEffect
@@ -534,7 +550,7 @@ fun YunoApp() {
     }
 
     // A channel opened from Shorts sits over the short, which waits paused.
-    SideEffect { shorts.cover(tab == Tab.Shorts && shownRoute() is AppRoute.Channel) }
+    SideEffect { shorts.cover(tab == Tab.Shorts && shownRoute() is AppRoute.Channel || Wellbeing.limitHit) }
     BackHandler(enabled = tab == Tab.Shorts && shorts.channelMenu) { shorts.channelMenu = false }
 
     val hazeState = remember { HazeState() }
@@ -759,6 +775,16 @@ fun YunoApp() {
                 if (route == null) HeaderActions(onSearch = openSearchPage, onAccount = openSettingsPage)
             }
         }
+        // Over the page but under the top bar and the tab bar: those stay usable.
+        WatchLimitOverlay(
+            secondsLeft = limitLeft,
+            visible = limitShown,
+            onContinue = {
+                Wellbeing.continueWatching()
+                limitLeft = LimitWaitSeconds
+            },
+            onCloseApp = { activity.finishAndRemoveTask() },
+        )
         } // page backdrop
 
         if (showRail) {

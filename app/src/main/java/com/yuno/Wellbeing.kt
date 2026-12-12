@@ -33,14 +33,18 @@ object Wellbeing {
     private const val KEY_BREAK = "break_minutes"
     private const val KEY_DAY = "day"
     private const val KEY_SECONDS = "seconds"
+    private const val KEY_EXTRA = "extra_seconds"
 
     private var prefs: android.content.SharedPreferences? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var job: Job? = null
     /** Seconds of the sitting that is going on now. */
     private var sitting = 0L
-    /** The last day the limit was shown for, so it pauses once a day. */
-    private var limitShownDay = -1L
+    /**
+     * Seconds this limit lets the person watch past its own time, because they tapped Continue.
+     * A new day starts again from zero.
+     */
+    private var extra = 0L
 
     var limitMinutes by mutableIntStateOf(0)
         private set
@@ -55,9 +59,14 @@ object Wellbeing {
      */
     var week by mutableStateOf(List(7) { 0L })
         private set
-    /** True when today's time is past [limitMinutes]; the app pauses and clears it. */
-    var limitReached by mutableStateOf(false)
+    /**
+     * True when today's time is past [limitMinutes]: the app stops playback and covers the page
+     * with the limit screen. It stays true until the person taps Continue or a new day starts.
+     */
+    var limitHit by mutableStateOf(false)
         private set
+    /** Seconds granted past the limit by Continue. A new limit screen waits this long again. */
+    val grantSeconds = 10 * 60L
     /** True when this sitting is longer than [breakMinutes]; the app says so and clears it. */
     var breakDue by mutableStateOf(false)
         private set
@@ -73,6 +82,7 @@ object Wellbeing {
         if (minutes !in limitChoices) return
         limitMinutes = minutes
         prefs?.edit()?.putInt(KEY_LIMIT, minutes)?.apply()
+        limitHit = overLimit()
     }
 
     fun setBreak(minutes: Int) {
@@ -92,10 +102,18 @@ object Wellbeing {
         }
     }
 
-    /** The app has paused for the daily limit. */
-    fun clearLimit() {
-        limitReached = false
+    /**
+     * Continue on the limit screen: it goes away, watching carries on, and the screen comes back
+     * after [grantSeconds] more.
+     */
+    fun continueWatching() {
+        extra += grantSeconds
+        limitHit = false
+        prefs?.edit()?.putLong(KEY_EXTRA, extra)?.apply()
     }
+
+    /** True when today's time has passed the limit plus whatever Continue has granted. */
+    private fun overLimit(): Boolean = limitMinutes > 0 && today >= limitMinutes * 60L + extra
 
     /** The app has shown the break reminder. */
     fun clearBreak() {
@@ -107,7 +125,8 @@ object Wellbeing {
         sitting = 0
         today = 0
         week = List(7) { 0L }
-        limitShownDay = -1
+        extra = 0
+        limitHit = false
         prefs?.edit()?.clear()?.putLong(KEY_DAY, epochDay())?.putLong(KEY_SECONDS, 0)?.apply()
     }
 
@@ -156,6 +175,8 @@ object Wellbeing {
         while (true) {
             delay(1000)
             tick()
+            // No time is counted while the limit screen holds the app: a video cannot play.
+            if (limitHit) continue
             if (++ticks % 10 == 0) save()
         }
     }
@@ -166,10 +187,9 @@ object Wellbeing {
         sitting += 1
         // Only today's bar moves. The other days keep the time they already had.
         week = week.toMutableList().also { it[todaySlot()] = today }
-        val day = epochDay()
-        if (limitMinutes > 0 && today >= limitMinutes * 60L && limitShownDay != day) {
-            limitShownDay = day
-            limitReached = true
+        if (!limitHit && overLimit()) {
+            limitHit = true
+            save()
         }
         if (breakMinutes > 0 && sitting >= breakMinutes * 60L) {
             sitting = 0
@@ -183,6 +203,7 @@ object Wellbeing {
         val edit = p.edit()
             .putLong(KEY_DAY, day)
             .putLong(KEY_SECONDS, today)
+            .putLong(KEY_EXTRA, extra)
             .putLong("d$day", today)
         // Only this week's days are kept: the chart has no room for more, and a new week starts
         // empty on Sunday.
@@ -202,10 +223,12 @@ object Wellbeing {
         val day = epochDay()
         val stored = p.getLong(KEY_DAY, day)
         if (stored == day) return
-        val edit = p.edit().putLong(KEY_DAY, day).putLong(KEY_SECONDS, 0)
+        val edit = p.edit().putLong(KEY_DAY, day).putLong(KEY_SECONDS, 0).putLong(KEY_EXTRA, 0)
         if (stored > 0) edit.putLong("d$stored", today)
         edit.apply()
         today = 0
+        extra = 0
+        limitHit = false
         loadWeek(day)
     }
 
@@ -213,6 +236,8 @@ object Wellbeing {
         val p = prefs ?: return
         val day = epochDay()
         today = if (p.getLong(KEY_DAY, day) == day) p.getLong(KEY_SECONDS, 0) else 0
+        extra = if (p.getLong(KEY_DAY, day) == day) p.getLong(KEY_EXTRA, 0) else 0
+        limitHit = overLimit()
         loadWeek(day)
     }
 

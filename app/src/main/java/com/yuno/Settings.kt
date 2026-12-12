@@ -599,7 +599,7 @@ private fun WellbeingBody(search: SettingsSearch) {
         }
         val limitTitle = "Daily limit"
         val limitLine = if (Wellbeing.limitMinutes == 0) "Off"
-        else "Playback pauses after ${Wellbeing.limit(Wellbeing.limitMinutes)}"
+        else "Watching stops after ${Wellbeing.limit(Wellbeing.limitMinutes)}"
         row(limitTitle, limitLine, "limit", "screen", "time") {
             ChoiceRow(
                 icon = SfIcons.Clock,
