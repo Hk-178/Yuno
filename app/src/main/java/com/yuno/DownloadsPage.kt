@@ -49,6 +49,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -56,7 +57,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
-import com.yuno.icons.YunoIcons
+import com.yuno.icons.SfIcons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -246,12 +247,40 @@ fun DownloadsScreen(contentPadding: PaddingValues) {
                     modifier = Modifier.padding(horizontal = PageGutter, vertical = 16.dp),
                 )
             }
+            // Nothing saved: a faded download glyph and a short line sit in the middle of
+            // the page. With files there, only the cards show.
             list.isEmpty() -> item(key = "empty") {
-                Text(
-                    "Nothing downloaded yet. Open a video, tap Download, then pick a height or Sound only.",
-                    color = c.onSurfaceVariant, fontSize = 14.sp,
-                    modifier = Modifier.padding(horizontal = PageGutter, vertical = 16.dp),
-                )
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .fillParentMaxHeight(0.6f)
+                        .padding(horizontal = PageGutter),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        SfIcons.Download,
+                        contentDescription = null,
+                        tint = c.onSurfaceVariant.copy(alpha = 0.4f),
+                        modifier = Modifier.size(56.dp),
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        "Nothing downloaded yet",
+                        color = c.onSurfaceVariant,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Open a video, tap Download, then pick a height or Sound only.",
+                        color = c.onSurfaceVariant.copy(alpha = 0.75f),
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
             else -> items(list, key = { it.uri.ifEmpty { it.name } }) { file ->
                 SavedDownloadRow(
@@ -333,7 +362,7 @@ private fun SavedDownloadRow(file: SavedDownload, onOpen: () -> Unit, onDelete: 
                 )
             } else {
                 Box(Modifier.size(width = 96.dp, height = 54.dp).clip(RoundedCornerShape(12.dp)).background(c.surfaceContainerHigh), contentAlignment = Alignment.Center) {
-                    Icon(YunoIcons.Download, contentDescription = null, tint = c.onSurfaceVariant, modifier = Modifier.size(22.dp))
+                    Icon(SfIcons.Download, contentDescription = null, tint = c.onSurfaceVariant, modifier = Modifier.size(24.dp))
                 }
             }
             Spacer(Modifier.width(12.dp))
@@ -440,7 +469,7 @@ fun DownloadsEntry(onOpen: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(40.dp).clip(CircleShape).background(c.primaryContainer), contentAlignment = Alignment.Center) {
-            Icon(YunoIcons.Download, contentDescription = null, tint = c.onPrimaryContainer, modifier = Modifier.size(20.dp))
+            Icon(SfIcons.Download, contentDescription = null, tint = c.onPrimaryContainer, modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
