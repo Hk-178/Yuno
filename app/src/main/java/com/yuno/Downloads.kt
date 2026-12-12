@@ -61,6 +61,7 @@ import com.yuno.icons.YunoIcons
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -96,6 +97,8 @@ data class DownloadOption(val title: String, val detail: String, val height: Int
 object VideoDownloads {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
+    /** Takes the result line away again, so it never sits on the page for good. */
+    private var messageJob: Job? = null
     /** Every request in flight, so [cancel] can stop all of them at once. */
     private val calls: MutableSet<okhttp3.Call> = java.util.Collections.synchronizedSet(mutableSetOf())
     /** Connections used for one file. YouTube gives one connection only a part of the speed. */
@@ -152,13 +155,28 @@ object VideoDownloads {
             status = null
             transferred = null
             result.getOrNull()?.let { name -> DownloadArt.save(app, name, id) }
-            message = result.fold(
-                onSuccess = { "Saved $it" },
-                onFailure = {
-                    if (cancelled) "Download cancelled"
-                    else "Download failed: ${it.message ?: "unknown error"}"
-                },
+            showMessage(
+                result.fold(
+                    onSuccess = { "Saved $it" },
+                    onFailure = {
+                        if (cancelled) "Download cancelled"
+                        else "Download failed: ${it.message ?: "unknown error"}"
+                    },
+                ),
             )
+        }
+    }
+
+    /**
+     * Shows [text] as the last result for a few seconds, then takes it away: a line that says
+     * "Saved …" has no meaning once the file is gone, or a day later.
+     */
+    private fun showMessage(text: String) {
+        message = text
+        messageJob?.cancel()
+        messageJob = scope.launch {
+            delay(4_000)
+            message = null
         }
     }
 
