@@ -51,27 +51,44 @@ object MediaCache {
         if (limitMb <= 0) NoOpCacheEvictor()
         else LeastRecentlyUsedCacheEvictor(limitMb * 1024L * 1024)
 
-    /** Counts the cache and keeps [used] up to date. Blocking: call from IO. */
+    /**
+     * Counts everything the app keeps in its cache folders, which is what Android's App info
+     * counts too: the Shorts bank, the pictures, part-downloaded files and a fetched update.
+     * Blocking: call from IO.
+     */
     fun measure(): Long {
-        val left = ShortsBank.cacheBytes()
-        val pictures = runCatching { app?.let { Coil.imageLoader(it).diskCache?.size } }.getOrNull() ?: 0L
-        val bytes = left + pictures
+        val bytes = cacheFolders().sumOf { sizeOf(it) }
         used = bytes
         return bytes
     }
 
-    /** Empties the cache and counts what is left. Blocking: call from IO. */
+    /**
+     * Empties the cache and counts what is left. Blocking: call from IO.
+     *
+     * The Shorts bank and the pictures go through their own caches, so their indexes stay
+     * right; the rest of the folders go file by file. Two folders stay: the bank's own (its
+     * cache is open) and Coil's (its disk cache owns it).
+     */
     fun clear(): Long {
         ShortsBank.clear()
         runCatching { app?.let { Coil.imageLoader(it).diskCache?.clear() } }
         runCatching { app?.let { Coil.imageLoader(it).memoryCache?.clear() } }
+        cacheFolders().forEach { dir ->
+            dir.listFiles().orEmpty().forEach { child ->
+                if (child.name == "shorts-bank" || child.name == "image_cache") return@forEach
+                runCatching { child.deleteRecursively() }
+            }
+        }
         return measure()
     }
 
+    /** The folders Android counts as this app's cache. */
+    private fun cacheFolders(): List<File> = listOfNotNull(app?.cacheDir, app?.externalCacheDir)
+
     /** Bytes in [dir], every file under it. */
-    internal fun sizeOf(dir: File): Long {
-        if (!dir.exists()) return 0
-        if (dir.isFile) return dir.length()
-        return dir.listFiles().orEmpty().sumOf { sizeOf(it) }
-    }
+    internal fun sizeOf(dir: File): Long = runCatching {
+        if (!dir.exists()) 0L
+        else if (dir.isFile) dir.length()
+        else dir.listFiles().orEmpty().sumOf { sizeOf(it) }
+    }.getOrDefault(0L)
 }
