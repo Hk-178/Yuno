@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -28,9 +29,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -46,8 +44,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -57,6 +53,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.yuno.icons.YunoIcons
 import kotlinx.coroutines.Dispatchers
@@ -273,10 +271,12 @@ fun DownloadsScreen(contentPadding: PaddingValues) {
 }
 
 /**
- * One saved file. A sideways swipe moves the row; past [SWIPE_DELETE_DP] the file is deleted,
- * less than that and the row springs back. There is no Delete button.
+ * One saved file, in a card of its own: picture, name and size. A sideways swipe moves the
+ * card over a red block; past [SWIPE_DELETE_DP] the card asks before it deletes, and a shorter
+ * swipe springs back. No play icon and no delete icon sit on the card.
  */
 private val SWIPE_DELETE_DP = 88.dp
+private val DownloadCardShape = RoundedCornerShape(20.dp)
 
 @Composable
 private fun SavedDownloadRow(file: SavedDownload, onOpen: () -> Unit, onDelete: () -> Unit) {
@@ -284,40 +284,40 @@ private fun SavedDownloadRow(file: SavedDownload, onOpen: () -> Unit, onDelete: 
     val scope = rememberCoroutineScope()
     val offset = remember { Animatable(0f) }
     val distance = with(LocalDensity.current) { SWIPE_DELETE_DP.toPx() }
-    val page = c.background
-    Box(Modifier.fillMaxWidth().clipToBounds()) {
+    var asking by remember { mutableStateOf(false) }
+
+    Box(Modifier.fillMaxWidth().padding(horizontal = PageGutter, vertical = 5.dp)) {
+        // The red block sits under the card, so it only shows where the card has moved away.
         Box(
-            Modifier.matchParentSize().background(c.errorContainer),
-            contentAlignment = Alignment.CenterEnd,
+            Modifier.matchParentSize().clip(DownloadCardShape).background(c.errorContainer),
+            contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                Icons.Rounded.Delete,
-                contentDescription = null,
-                tint = c.onErrorContainer,
-                modifier = Modifier.padding(end = PageGutter).size(22.dp),
-            )
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Delete", color = c.onErrorContainer, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                Text("Delete", color = c.onErrorContainer, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+            }
         }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .offset { IntOffset(offset.value.roundToInt(), 0) }
-                // Covers the red hint behind, so only the moved side of the row shows it.
-                .drawBehind { if (offset.value != 0f) drawRect(page) }
+                .clip(DownloadCardShape)
+                .background(c.surfaceContainerLow)
                 .pointerInput(file.uri.ifEmpty { file.name }) {
                     detectHorizontalDragGestures(
                         onDragEnd = {
-                            if (abs(offset.value) >= distance) {
-                                onDelete()
-                            } else {
-                                scope.launch { offset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
-                            }
+                            if (abs(offset.value) >= distance) asking = true
+                            scope.launch { offset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
                         },
                         onDragCancel = { scope.launch { offset.animateTo(0f) } },
                         onHorizontalDrag = { _, drag -> scope.launch { offset.snapTo(offset.value + drag) } },
                     )
                 }
-                .pressable(enabled = file.uri.isNotEmpty(), onClick = onOpen)
-                .padding(horizontal = PageGutter, vertical = 10.dp),
+                .pressable(enabled = !asking, onClick = onOpen)
+                .padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val art = file.art
@@ -327,27 +327,100 @@ private fun SavedDownloadRow(file: SavedDownload, onOpen: () -> Unit, onDelete: 
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .size(width = 72.dp, height = 42.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .size(width = 96.dp, height = 54.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .background(c.surfaceContainerHigh),
                 )
             } else {
-                Box(Modifier.size(44.dp).clip(CircleShape).background(c.surfaceContainerHigh), contentAlignment = Alignment.Center) {
-                    Icon(YunoIcons.Download, contentDescription = null, tint = c.onSurface, modifier = Modifier.size(20.dp))
+                Box(Modifier.size(width = 96.dp, height = 54.dp).clip(RoundedCornerShape(12.dp)).background(c.surfaceContainerHigh), contentAlignment = Alignment.Center) {
+                    Icon(YunoIcons.Download, contentDescription = null, tint = c.onSurfaceVariant, modifier = Modifier.size(22.dp))
                 }
             }
             Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(file.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Column(Modifier.weight(1f).padding(end = 6.dp)) {
+                Text(
+                    file.name.substringBeforeLast('.'),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    lineHeight = 19.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
                 Text(
                     fileSize(file.size) + " · " + SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(file.addedAt * 1000)),
                     color = c.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium,
                 )
             }
-            if (file.uri.isNotEmpty()) {
-                Spacer(Modifier.width(4.dp))
-                Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = c.primary, modifier = Modifier.size(24.dp))
+        }
+    }
+
+    if (asking) {
+        ConfirmDeleteDialog(
+            name = file.name.substringBeforeLast('.'),
+            onKeep = { asking = false },
+            onDelete = {
+                asking = false
+                onDelete()
+            },
+        )
+    }
+}
+
+/**
+ * The delete question: a rounded card in the middle of the screen, a plain Keep pill and a
+ * bright Delete pill that pops out of the page.
+ */
+@Composable
+private fun ConfirmDeleteDialog(name: String, onKeep: () -> Unit, onDelete: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    Dialog(
+        onDismissRequest = onKeep,
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = true),
+    ) {
+        Box(Modifier.fillMaxSize().padding(horizontal = 32.dp), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(28.dp))
+                .background(c.surfaceContainerHigh)
+                .padding(24.dp),
+        ) {
+            Text(
+                "Delete this download?",
+                fontFamily = RoundedHeavy, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "“$name” leaves this phone. You can download it again from the video.",
+                color = c.onSurfaceVariant, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium,
+            )
+            Spacer(Modifier.height(20.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .pressable(pressedScale = 0.96f, onClick = onKeep)
+                        .height(46.dp)
+                        .clip(CircleShape)
+                        .background(c.surfaceContainerHighest),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Keep", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .pressable(pressedScale = 0.96f, lift = true, onClick = onDelete)
+                        .height(46.dp)
+                        .clip(CircleShape)
+                        .background(c.onBackground),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Delete", color = c.background, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                }
             }
+        }
         }
     }
 }
